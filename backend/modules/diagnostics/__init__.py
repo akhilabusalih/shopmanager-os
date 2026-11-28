@@ -1,0 +1,3 @@
+"""
+ShopManager OS — Diagnostics Module
+"""

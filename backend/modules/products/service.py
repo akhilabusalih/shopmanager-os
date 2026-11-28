@@ -17,6 +17,8 @@ class ProductService:
 
     async def create_product(self, data: ProductCreate) -> Product:
         product = Product(
+            description=data.description,
+            category=data.category,
             name=data.name,
             hsn=data.hsn,
             price=data.price,
@@ -38,20 +40,53 @@ class ProductService:
     async def update_product(self, product_id: UUID, data: ProductUpdate) -> Product:
         product = await self.get_product(product_id)
         
+        from backend.shared.database.mongo_model import convert_to_bson_types
+        from decimal import Decimal
         update_data = data.model_dump(exclude_unset=True)
-        for key, value in update_data.items():
-            setattr(product, key, value)
-            
-        return await self.repository.update(product)
-        
+        for key in ("price", "gst_rate"):
+            if update_data.get(key) is not None:
+                update_data[key] = Decimal(str(update_data[key]))
+        update_data = convert_to_bson_types(update_data)
+        from backend.shared.exceptions.app_exceptions import BadRequestException
+        from backend.shared.database.transactions import run_transaction
+        from backend.modules.invoices.models import InventoryLogDoc
+        expected = update_data.pop("expected_stock", None)
+        async def update(db):
+            query = {"_id": str(product_id)}
+            if "stock" in update_data:
+                if expected is None:
+                    raise BadRequestException("Reload product before changing stock (expected_stock required)")
+                query["stock"] = expected
+            before = await db["products"].find_one_and_update(query, {"$set": update_data})
+            if not before:
+                raise BadRequestException("Product changed; reload and retry")
+            if "stock" in update_data and update_data["stock"] != before["stock"]:
+                log = InventoryLogDoc(product_id=str(product_id), change_type="MANUAL_ADJUSTMENT",
+                    qty_before=before["stock"], qty_change=update_data["stock"]-before["stock"], qty_after=update_data["stock"], note="Product edit")
+                await db["inventory_logs"].insert_one(log.to_mongo())
+        await run_transaction(self.repository.db, update)
+        return await self.get_product(product_id)
+
     async def adjust_stock(self, product_id: UUID, data: ProductStockUpdate) -> Product:
         """
         Adjust stock levels.
         This is typically called after an invoice is saved or canceled.
         """
-        product = await self.get_product(product_id)
-        product.stock += data.stock_delta
-        return await self.repository.update(product)
+        from backend.shared.database.transactions import run_transaction
+        from backend.modules.invoices.models import InventoryLogDoc
+        async def adjust(db):
+            before = await db["products"].find_one_and_update(
+                {"_id": str(product_id), "stock": {"$gte": max(0, -data.stock_delta)}},
+                {"$inc": {"stock": data.stock_delta}})
+            if not before:
+                from backend.shared.exceptions.app_exceptions import BadRequestException
+                raise BadRequestException("Product missing or adjustment would make stock negative")
+            log = InventoryLogDoc(product_id=str(product_id), change_type="MANUAL_ADJUSTMENT",
+                                  qty_before=before["stock"], qty_change=data.stock_delta,
+                                  qty_after=before["stock"] + data.stock_delta, note=data.reason)
+            await db["inventory_logs"].insert_one(log.to_mongo())
+        await run_transaction(self.repository.db, adjust)
+        return await self.get_product(product_id)
 
     async def delete_product(self, product_id: UUID) -> None:
         product = await self.get_product(product_id)

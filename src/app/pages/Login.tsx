@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Store, User, Lock, Eye, EyeOff, ChevronRight } from "lucide-react";
 import { motion } from "motion/react";
-import { fetchApi } from "../../lib/api";
+import { fetchApi, isApiConnectionError, ApiError } from "../../lib/api";
 
 export function Login() {
   const navigate = useNavigate();
@@ -10,6 +10,10 @@ export function Login() {
   const [loading, setLoading] = useState(false);
   const [operatorId, setOperatorId] = useState("");
   const [passcode, setPasscode] = useState("");
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryKey, setRecoveryKey] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   const shopData = (() => {
@@ -38,13 +42,38 @@ export function Login() {
       });
       
       localStorage.setItem("shopmanager_token", loginRes.access_token);
+      sessionStorage.setItem("shopmanager_username", loginRes.user.username);
+      sessionStorage.removeItem("shopmanager_locked");
+      sessionStorage.setItem("startup_authenticated", "true");
       navigate("/");
     } catch (err) {
-      setErrorMsg("Invalid username or password.");
+      if (isApiConnectionError(err)) {
+        setErrorMsg("Cannot connect to the backend server. Please verify the backend and MongoDB services are running.");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg("Invalid username or password.");
+      }
     } finally {
       setLoading(false);
     }
   };
+
+  const recover = async () => {
+    setLoading(true); setErrorMsg("");
+    try {
+      if (!resetToken) {
+        const result = await fetchApi("/auth/recovery/request", {method: "POST", body: {username: operatorId, recovery_key: recoveryKey}});
+        const token = result.message.match(/Token: ([a-f0-9]+)/)?.[1];
+        if (!token) throw new Error("Unable to verify recovery credentials");
+        setResetToken(token);
+      } else {
+        await fetchApi("/auth/recovery/reset", {method: "POST", body: {token: resetToken, new_password: newPassword}});
+        setRecovering(false); setResetToken(""); setRecoveryKey(""); setErrorMsg("Password reset. Sign in with your new password.");
+      }
+    } catch (e: any) { setErrorMsg(e.message); } finally { setLoading(false); }
+  };
+  if (recovering) return <div className="min-h-screen flex items-center justify-center"><div className="p-8 border rounded-xl space-y-4 max-w-md"><h1>Recover account</h1><input aria-label="Username" placeholder="Username" value={operatorId} onChange={e=>setOperatorId(e.target.value)} className="border p-2 w-full"/>{!resetToken ? <input aria-label="Recovery key" placeholder="Recovery key" value={recoveryKey} onChange={e=>setRecoveryKey(e.target.value)} className="border p-2 w-full"/> : <input aria-label="New password" type="password" placeholder="New password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} className="border p-2 w-full"/>}<p role="alert">{errorMsg}</p><button disabled={loading} onClick={recover} className="p-2 bg-blue-600 text-white rounded">{resetToken ? "Reset password" : "Verify recovery key"}</button><button onClick={()=>{setRecovering(false);setResetToken("");}}>Back to login</button></div></div>;
 
   const now = new Date();
   const dateStr = now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -55,6 +84,7 @@ export function Login() {
       className="h-screen flex overflow-hidden"
       style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif" }}
     >
+      <button onClick={() => setRecovering(true)} className="fixed bottom-5 right-8 z-10 underline text-blue-600">Forgot password?</button>
       {/* Left Panel — Branding */}
       <div className="w-[420px] shrink-0 bg-slate-900 flex flex-col relative overflow-hidden">
         {/* Subtle grid pattern */}

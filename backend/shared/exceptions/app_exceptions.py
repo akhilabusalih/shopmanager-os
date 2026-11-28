@@ -142,15 +142,17 @@ class DatabaseException(AppException):
 class AuthException(AppException):
     """
     Raised for authentication failures.
-    Maps to HTTP 401.
+    Maps to HTTP 401 by default; pass status_code to override
+    (e.g. 409 for already-setup, 429 for rate-limit/lockout).
     """
 
     def __init__(
         self,
         user_message: str = "Authentication failed. Please log in again.",
         detail: Optional[str] = None,
+        status_code: int = 401,
     ):
-        super().__init__(user_message=user_message, detail=detail, status_code=401)
+        super().__init__(user_message=user_message, detail=detail, status_code=status_code)
 
 
 class InvalidCredentialsException(AuthException):

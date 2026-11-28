@@ -46,14 +46,15 @@ export interface InvoiceDetails {
 }
 
 export function computeItemTotals(item: InvoiceItem) {
-  const taxable = item.qty * item.rate;
+  const round = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+  const taxable = round(item.qty * item.rate);
   const gstAmount = taxable * (item.gstRate / 100);
-  const cgst = gstAmount / 2;
-  const sgst = gstAmount / 2;
-  return { taxable, cgst, sgst, amount: taxable + gstAmount };
+  const cgst = round(gstAmount / 2);
+  const sgst = cgst;
+  return { taxable, cgst, sgst, amount: round(taxable + cgst + sgst) };
 }
 
-export function computeInvoiceTotals(items: InvoiceItem[]) {
+export function computeInvoiceTotals(items: InvoiceItem[], interstate = false) {
   let totalTaxable = 0;
   let totalCGST = 0;
   let totalSGST = 0;
@@ -63,5 +64,5 @@ export function computeInvoiceTotals(items: InvoiceItem[]) {
     totalCGST += t.cgst;
     totalSGST += t.sgst;
   }
-  return { totalTaxable, totalCGST, totalSGST, grandTotal: totalTaxable + totalCGST + totalSGST };
+  return { totalTaxable, totalCGST: interstate ? 0 : totalCGST, totalSGST: interstate ? 0 : totalSGST, totalIGST: interstate ? totalCGST + totalSGST : 0, grandTotal: Math.round((totalTaxable + totalCGST + totalSGST) * 100) / 100 };
 }

@@ -40,19 +40,15 @@ export function nextInvoiceNo(): string {
 }
 
 export function todayDate(): string {
-  return new Date().toISOString().split("T")[0];
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
 export function getShopInfo() {
   const raw = localStorage.getItem("shopmanager_shop_data") || localStorage.getItem("shopmanager_settings");
   const data = raw ? JSON.parse(raw) : {};
   return {
-    name: data.shopName || "ShopManager OS Demo",
-    owner: data.ownerName || "Shop Owner",
-    phone: data.phone || "+91 9876543210",
-    gstin: data.gstin || "29AADCB2230M1Z2",
-    address: data.address || "123 Market Street, City",
-    state: data.state || "Kerala",
-    stateCode: data.stateCode || "32",
+    name: data.shop?.businessName || "ShopManager OS", owner: data.shop?.ownerName || "",
+    phone: data.shop?.phone || "", gstin: data.gst?.gstin || "", address: data.shop?.address || "",
+    state: data.gst?.state || "Kerala", stateCode: data.gst?.stateCode || "32",
   };
 }

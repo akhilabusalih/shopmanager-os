@@ -1,59 +1,65 @@
 """
-ShopManager OS — Analytics Controller
+ShopManager OS — Analytics Controller (MongoDB)
 """
 
 from datetime import date
-from typing import List
+from typing import Any, List
 
 from fastapi import Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config.database import get_db
-from backend.modules.analytics.service import AnalyticsService
 from backend.modules.analytics.dto import (
     AnalyticsSummaryResponse,
+    GSTSummaryResponse,
     SalesTrendItem,
-    TopProductItem,
     TopCustomerItem,
-    GSTSummaryResponse
+    TopProductItem,
 )
+from backend.modules.analytics.service import AnalyticsService
 
-def get_analytics_service(session: AsyncSession = Depends(get_db)) -> AnalyticsService:
-    return AnalyticsService(session)
+
+def get_analytics_service(db: Any = Depends(get_db)) -> AnalyticsService:
+    return AnalyticsService(db)
+
 
 class AnalyticsController:
     @staticmethod
     async def get_summary(
         period: str = Query("month", description="today|week|month|year|all"),
-        service: AnalyticsService = Depends(get_analytics_service)
+        service: AnalyticsService = Depends(get_analytics_service),
     ) -> AnalyticsSummaryResponse:
         return await service.get_summary(period)
 
     @staticmethod
     async def get_sales_trend(
         period: str = Query("month", description="week|month|year"),
-        service: AnalyticsService = Depends(get_analytics_service)
+        service: AnalyticsService = Depends(get_analytics_service),
     ) -> List[SalesTrendItem]:
         return await service.get_sales_trend(period)
 
     @staticmethod
     async def get_top_products(
-        limit: int = Query(10, description="Number of products to return"),
-        service: AnalyticsService = Depends(get_analytics_service)
+        period: str = Query("all"),
+        limit: int = Query(10, ge=1, le=100, description="Number of products to return"),
+        service: AnalyticsService = Depends(get_analytics_service),
     ) -> List[TopProductItem]:
-        return await service.get_top_products(limit)
+        return await service.get_top_products(limit, period)
 
     @staticmethod
     async def get_top_customers(
-        limit: int = Query(10, description="Number of customers to return"),
-        service: AnalyticsService = Depends(get_analytics_service)
+        period: str = Query("all"),
+        limit: int = Query(10, ge=1, le=100, description="Number of customers to return"),
+        service: AnalyticsService = Depends(get_analytics_service),
     ) -> List[TopCustomerItem]:
-        return await service.get_top_customers(limit)
+        return await service.get_top_customers(limit, period)
 
     @staticmethod
     async def get_gst_summary(
+        period: str = Query("all"),
         start_date: date | None = Query(None, description="Start date YYYY-MM-DD"),
         end_date: date | None = Query(None, description="End date YYYY-MM-DD"),
-        service: AnalyticsService = Depends(get_analytics_service)
+        service: AnalyticsService = Depends(get_analytics_service),
     ) -> GSTSummaryResponse:
+        if start_date is None and end_date is None:
+            start_date, end_date = service._get_date_range(period)
         return await service.get_gst_summary(start_date, end_date)

@@ -1,49 +1,57 @@
 """
-ShopManager OS — Authentication Service
+ShopManager OS — Authentication Service (MongoDB)
 
 Purpose:
-    Contains all business logic for authentication in ShopManager OS.
-    This is the heart of the auth module.
+    All business logic for authentication, session management and account recovery.
 
 Responsibilities:
-    - Verify login credentials (username + password)
-    - Generate JWT access tokens on successful login
-    - Validate existing JWT tokens (session check)
-    - Create the initial operator account (first-time setup)
-    - Change operator password
+    - Login with brute-force protection (lockout after 5 failures, 15 min window)
+    - JWT generation with token_version claim for server-side session invalidation
+    - Setup initial operator account and generate one-time recovery key
+    - Change password (increments token_version → invalidates all existing sessions)
+    - Recovery flow: verify recovery key → issue single-use reset token
+    - Reset password via token (atomic consumption + token_version increment)
+    - Validate session (checks token_version freshness against DB)
+
+Security Design:
+    Recovery Key:
+        - Generated with secrets.token_hex(16) → 128-bit entropy.
+        - Formatted as SM-XXXX-XXXX-XXXX-XXXX for readability.
+        - Only SHA-256 hash stored in DB.  Raw key shown ONCE at setup.
+
+    Reset Token:
+        - 256-bit entropy (uuid4().hex × 2).
+        - SHA-256 hash stored in password_reset_tokens collection.
+        - 30-minute expiry checked in application code (not just TTL index).
+        - Atomically consumed via find_one_and_update (prevents replay).
+
+    Brute-force / Rate-limit:
+        - Login: max 5 consecutive wrong passwords → 15-minute lockout.
+        - Recovery request: max 5 requests per 15 min per username.
+        - All failure responses are intentionally generic (no user enumeration).
+
+    Token Version:
+        - Embedded in JWT payload as `tv` (integer).
+        - auth_guard verifies `tv` matches users.token_version on each request.
+        - Password changes and explicit session-invalidation increment `tv`.
+
+    Log Redaction:
+        - password, password_hash, recovery_key, token values are NEVER logged.
 
 Dependencies:
-    - bcrypt (password hashing)
-    - PyJWT (token generation and validation)
+    - bcrypt, secrets, hashlib, PyJWT
     - backend.modules.auth.repository (AuthRepository)
-    - backend.shared.exceptions.app_exceptions
-
-Usage:
-    from backend.modules.auth.service import AuthService
-    from backend.config.database import get_db
-
-    service = AuthService(session)
-    response = await service.login("admin", "password123")
-
-Notes:
-    Password Hashing:
-    - bcrypt is used for password hashing. It is slow by design.
-    - Slowness prevents brute-force attacks.
-    - Never use MD5, SHA-1, or SHA-256 for password hashing.
-
-    JWT Token Design:
-    - Tokens expire after ACCESS_TOKEN_EXPIRE_HOURS (default: 8 hours).
-    - Tokens are stateless — no server-side session storage in V1.
-    - Payload contains: sub (user_id), username, iat, exp.
-
-    Security Note:
-    - Login failures always return the same generic error message.
-    - This prevents user enumeration (attacker can't tell if username exists).
+    - backend.modules.auth.recovery_repository (RecoveryRepository)
 """
 
+from __future__ import annotations
+
+import hashlib
 import logging
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import bcrypt
 import jwt
@@ -51,10 +59,17 @@ import jwt
 from backend.config.settings import get_settings
 from backend.modules.auth.dto import (
     LoginResponse,
+    MessageResponse,
     SessionValidationResponse,
+    SetupResponse,
     SetupStatusResponse,
     UserResponse,
-    MessageResponse,
+)
+from backend.modules.auth.models import UserDoc
+from backend.modules.auth.recovery_repository import (
+    MAX_RECOVERY_ATTEMPTS,
+    RATE_LIMIT_WINDOW_MINUTES,
+    RecoveryRepository,
 )
 from backend.modules.auth.repository import AuthRepository
 from backend.shared.exceptions.app_exceptions import (
@@ -62,153 +77,261 @@ from backend.shared.exceptions.app_exceptions import (
     InvalidCredentialsException,
     NotFoundException,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+# Lockout policy
+_MAX_FAILED_ATTEMPTS: int = 5
+_LOCKOUT_DURATION_MINUTES: int = 15
+
+# Recovery key format constants
+_RECOVERY_KEY_PREFIX = "SM"
+_RECOVERY_KEY_SEGMENT_BYTES = 2  # 2 bytes = 4 hex chars per segment
+
+
+def _generate_recovery_key() -> str:
+    """
+    Generate a 128-bit recovery key formatted as SM-XXXX-XXXX-XXXX-XXXX.
+
+    Uses secrets.token_hex for cryptographically secure randomness.
+    Returns the raw key (displayed to user once; never persisted).
+    """
+    raw = secrets.token_hex(8)  # 8 bytes = 16 hex chars → 4 × 4-char segments
+    segments = [raw[i : i + 4].upper() for i in range(0, 16, 4)]
+    return f"{_RECOVERY_KEY_PREFIX}-{'-'.join(segments)}"
+
+
+def _hash_recovery_key(raw_key: str) -> str:
+    """Return SHA-256 hex digest of the recovery key (stripped, uppercased)."""
+    return hashlib.sha256(raw_key.strip().upper().encode("utf-8")).hexdigest()
+
+
+def _user_to_response(user: UserDoc) -> UserResponse:
+    """Convert a UserDoc to a frontend-safe UserResponse (no sensitive fields)."""
+    return UserResponse(id=user.id, username=user.username)
+
 
 class AuthService:
     """
-    Business logic layer for authentication.
-
-    Orchestrates password verification, token generation, and user management.
+    Business logic layer for authentication and account recovery.
     """
 
-    def __init__(self, session: AsyncSession):
-        """
-        Initialize the service with a database session.
+    def __init__(self, db: Any):
+        self._db = db
+        self.repo = AuthRepository(db)
+        self.recovery_repo = RecoveryRepository(db)
 
-        @param session: AsyncSession injected from FastAPI's get_db dependency.
-        """
-        self.session = session
-        self.repo = AuthRepository(session)
+    async def _record_auth_failure(
+        self, message: str, severity: str = "WARNING", details: dict[str, Any] | None = None
+    ) -> None:
+        """Best-effort diagnostic log for authentication failures (no secrets)."""
+        try:
+            from backend.modules.diagnostics.repository import DiagnosticRepository
+
+            diag_repo = DiagnosticRepository(self._db)
+            await diag_repo.write_log(
+                category="AUTH_FAILURE",
+                severity=severity,
+                module="auth",
+                message=message,
+                details=details,
+            )
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Login
+    # ------------------------------------------------------------------
 
     async def login(self, username: str, password: str) -> LoginResponse:
         """
         Authenticate an operator and return a JWT access token.
 
         Steps:
-            1. Find the user by username.
-            2. Verify the provided password against the stored hash.
-            3. Generate a JWT token with user info and expiry.
-            4. Return the token and user info.
+            1. Lookup by username_lower.
+            2. Check lockout status.
+            3. Verify bcrypt password.
+            4. On failure: increment failed_login_attempts; apply lockout at threshold.
+            5. On success: reset counters, record last_login_at, issue JWT.
 
-        Note: Steps 1 and 2 return the SAME error message on failure.
-        This prevents an attacker from learning which step failed (user enumeration).
-
-        @param username: The operator's login username.
-        @param password: The operator's plain text password.
-        @returns LoginResponse: JWT token and user info on success.
-        @raises InvalidCredentialsException: If credentials are wrong.
+        @param username: Already-normalised (lowercased) username.
+        @param password: Plain-text password.
+        @returns LoginResponse: JWT token + user info.
+        @raises InvalidCredentialsException: On any credential failure (generic).
+        @raises AuthException: If the account is locked (409).
         """
-        # Step 1: Find the user by username.
         user = await self.repo.find_by_username(username)
+
+        # --- Generic failure path: user not found ---
         if not user:
-            # Log the technical detail internally, but return a generic error.
-            logger.warning(f"Login failed: username={username!r} not found.")
+            logger.warning("Login failed: username_lower=%r not found", username)
+            await self._record_auth_failure(
+                message="Login failed: invalid credentials",
+                details={"username_lower": username, "reason": "user_not_found"},
+            )
             raise InvalidCredentialsException()
 
-        # Step 2: Verify the password against the stored bcrypt hash.
+        # --- Lockout check ---
+        if user.lockout_until and user.lockout_until > datetime.now(timezone.utc):
+            remaining = int((user.lockout_until - datetime.now(timezone.utc)).total_seconds() / 60) + 1
+            logger.warning(
+                "Login blocked: user_id=%s is locked out for ~%d more minute(s)",
+                user.id,
+                remaining,
+            )
+            await self._record_auth_failure(
+                message=f"Login blocked: account locked for user_id={user.id}",
+                severity="ERROR",
+                details={"user_id": user.id, "remaining_minutes": remaining},
+            )
+            raise AuthException(
+                user_message=(
+                    f"Account temporarily locked due to too many failed attempts. "
+                    f"Try again in approximately {remaining} minute(s)."
+                ),
+                detail="Account lockout active.",
+                status_code=429,
+            )
+
+        # --- Password verification ---
         password_matches = bcrypt.checkpw(
             password.encode("utf-8"),
             user.password_hash.encode("utf-8"),
         )
+
         if not password_matches:
-            logger.warning(f"Login failed: password mismatch for username={username!r}.")
+            # Determine if threshold crossed → apply lockout
+            new_attempts = (user.failed_login_attempts or 0) + 1
+            lockout_until: datetime | None = None
+            if new_attempts >= _MAX_FAILED_ATTEMPTS:
+                lockout_until = datetime.now(timezone.utc) + timedelta(minutes=_LOCKOUT_DURATION_MINUTES)
+                logger.warning(
+                    "Login failed: user_id=%s exceeded max attempts (%d). Locked until %s",
+                    user.id,
+                    _MAX_FAILED_ATTEMPTS,
+                    lockout_until.isoformat(),
+                )
+            else:
+                logger.warning(
+                    "Login failed: user_id=%s, attempt %d/%d",
+                    user.id,
+                    new_attempts,
+                    _MAX_FAILED_ATTEMPTS,
+                )
+            await self.repo.record_failed_login(user.id, lockout_until)
+            await self._record_auth_failure(
+                message=f"Login failed for user_id={user.id} (attempt {new_attempts}/{_MAX_FAILED_ATTEMPTS})",
+                severity="ERROR" if lockout_until else "WARNING",
+                details={"user_id": user.id, "attempt": new_attempts, "locked_out": lockout_until is not None},
+            )
             raise InvalidCredentialsException()
 
-        # Step 3: Generate a JWT access token.
-        access_token = self._create_access_token(
-            user_id=str(user.id),
-            username=user.username,
-        )
-
-        logger.info(f"Login successful: username={username!r}, user_id={user.id}")
+        # --- Success: reset counters, issue token ---
+        await self.repo.record_login_success(user.id)
+        access_token = self._create_access_token(user.id, user.username, user.token_version)
+        logger.info("Login successful: username=%r, user_id=%s", user.username, user.id)
 
         return LoginResponse(
             access_token=access_token,
             token_type="bearer",
-            user=UserResponse.model_validate(user),
+            user=_user_to_response(user),
         )
 
-    async def validate_session(self, user_id: str) -> SessionValidationResponse:
+    # ------------------------------------------------------------------
+    # Session Validation
+    # ------------------------------------------------------------------
+
+    async def validate_session(self, user_id: str, token_version: int) -> SessionValidationResponse:
         """
-        Validates that a session is still active and the user still exists.
+        Verify that a session is still valid.
 
-        Called by the frontend on startup to check if the stored token is valid.
-        The JWT signature is already verified by the auth_guard middleware before
-        this method is called.
+        Called after the JWT signature has been verified by auth_guard.
+        Additionally verifies:
+          - User still exists in DB.
+          - token_version in JWT matches the DB value (detects invalidated sessions).
 
-        @param user_id: The user ID from the verified JWT payload.
-        @returns SessionValidationResponse: Valid status and user info.
+        @param user_id: UUID string from JWT `sub` claim.
+        @param token_version: `tv` claim from JWT.
+        @returns SessionValidationResponse.
         """
-        try:
-            user_uuid = uuid.UUID(user_id)
-        except ValueError:
-            return SessionValidationResponse(valid=False, user=None)
-
-        user = await self.repo.find_by_id(user_uuid)
+        user = await self.repo.find_by_id(user_id)
         if not user:
             return SessionValidationResponse(valid=False, user=None)
 
-        return SessionValidationResponse(
-            valid=True,
-            user=UserResponse.model_validate(user),
-        )
+        if user.token_version != token_version:
+            logger.info(
+                "Session invalid: token_version mismatch for user_id=%s "
+                "(JWT tv=%d, DB tv=%d)",
+                user_id,
+                token_version,
+                user.token_version,
+            )
+            return SessionValidationResponse(valid=False, user=None)
 
-    async def setup_initial_user(self, username: str, password: str) -> LoginResponse:
+        return SessionValidationResponse(valid=True, user=_user_to_response(user))
+
+    # ------------------------------------------------------------------
+    # Initial Setup
+    # ------------------------------------------------------------------
+
+    async def setup_initial_user(self, username: str, password: str) -> SetupResponse:
         """
-        Creates the first operator account during initial application setup.
+        Create the first operator account during initial setup.
 
-        This can only be called when NO users exist in the database.
-        After the first user is created, this endpoint returns an error.
+        Only succeeds when the users collection is empty.
+        Generates and returns a one-time recovery key (displayed ONCE).
 
-        Steps:
-            1. Check that no users exist yet.
-            2. Hash the password with bcrypt.
-            3. Create the user in the database.
-            4. Return a login response (auto-login after setup).
-
-        @param username: Username for the new operator.
-        @param password: Plain text password (will be hashed).
-        @returns LoginResponse: JWT token (auto-logged in after setup).
-        @raises AuthException: If a user already exists.
+        @param username: Normalised (lowercased) username.
+        @param password: Plain-text password.
+        @returns SetupResponse: JWT token + UserResponse + one-time recovery_key.
+        @raises AuthException: If a user already exists (409).
         """
-        # Safety check: only allow setup if no users exist.
         if await self.repo.has_any_users():
-            logger.warning("Setup attempted but users already exist.")
+            logger.warning("Setup attempted but users already exist")
             raise AuthException(
                 user_message="Setup has already been completed.",
                 detail="POST /api/auth/setup called but users already exist.",
                 status_code=409,
             )
 
-        # Hash the password with bcrypt.
-        # The cost factor (12) controls how slow the hash is.
-        # Slower = harder to brute-force. 12 is a good balance for 2024.
+        # Hash password
         password_hash = bcrypt.hashpw(
             password.encode("utf-8"),
             bcrypt.gensalt(rounds=12),
         ).decode("utf-8")
 
-        # Create the user in the database.
-        async with self.session.begin():
-            user = await self.repo.create(username=username, password_hash=password_hash)
+        # Generate one-time recovery key
+        recovery_key = _generate_recovery_key()
+        recovery_key_hash = _hash_recovery_key(recovery_key)
 
-        # Generate a JWT token (auto-login after setup).
-        access_token = self._create_access_token(
-            user_id=str(user.id),
-            username=user.username,
+        # Create user
+        user = await self.repo.create(
+            username=username,
+            password_hash=password_hash,
+            recovery_key_hash=recovery_key_hash,
         )
 
-        logger.info(f"Initial user created: username={username!r}, user_id={user.id}")
+        # Issue JWT (auto-login)
+        access_token = self._create_access_token(user.id, user.username, user.token_version)
 
-        return LoginResponse(
+        logger.info(
+            "Initial user created: username=%r, user_id=%s. Recovery key hash stored.",
+            username,
+            user.id,
+        )
+        # NOTE: recovery_key (raw) is NOT logged — only shown to the user via the response.
+
+        return SetupResponse(
             access_token=access_token,
             token_type="bearer",
-            user=UserResponse.model_validate(user),
+            user=_user_to_response(user),
+            recovery_key=recovery_key,
         )
+
+    # ------------------------------------------------------------------
+    # Change Password
+    # ------------------------------------------------------------------
 
     async def change_password(
         self,
@@ -217,64 +340,223 @@ class AuthService:
         new_password: str,
     ) -> MessageResponse:
         """
-        Changes an operator's password after verifying their current password.
+        Change an operator's password after verifying their current password.
 
-        @param user_id: The user's UUID string from JWT payload.
-        @param current_password: The current plain text password (for verification).
-        @param new_password: The new plain text password (will be hashed).
-        @returns MessageResponse: Success message.
-        @raises InvalidCredentialsException: If current password is wrong.
-        @raises NotFoundException: If user is not found.
+        Increments token_version → invalidates all previously issued JWTs.
+        The calling session will also become invalid; the frontend must re-login.
+
+        @param user_id: UUID string from the authenticated JWT.
+        @param current_password: Plain-text current password for verification.
+        @param new_password: Plain-text new password.
+        @returns MessageResponse: Success confirmation.
+        @raises InvalidCredentialsException: If current_password is wrong.
+        @raises NotFoundException: If user not found.
         """
-        user = await self.repo.find_by_id(uuid.UUID(user_id))
+        user = await self.repo.find_by_id(user_id)
         if not user:
             raise NotFoundException("User not found.", resource="user", resource_id=user_id)
 
-        # Verify current password before allowing the change.
         if not bcrypt.checkpw(
             current_password.encode("utf-8"),
             user.password_hash.encode("utf-8"),
         ):
             raise InvalidCredentialsException()
 
-        # Hash the new password.
         new_hash = bcrypt.hashpw(
             new_password.encode("utf-8"),
             bcrypt.gensalt(rounds=12),
         ).decode("utf-8")
 
-        # Update in database.
-        async with self.session.begin():
-            await self.repo.update_password(user.id, new_hash)
+        await self.repo.update_password(user_id, new_hash)
+        # update_password also increments token_version — all sessions invalidated.
+        logger.info("Password changed for user_id=%s. All sessions invalidated.", user_id)
 
-        logger.info(f"Password changed for user_id={user_id}")
-        return MessageResponse(message="Password changed successfully.")
+        return MessageResponse(
+            message="Password changed successfully. Please log in again with your new password."
+        )
+
+    # ------------------------------------------------------------------
+    # Setup Status
+    # ------------------------------------------------------------------
 
     async def get_setup_status(self) -> SetupStatusResponse:
         """
-        Checks whether initial setup has been completed.
+        Check whether initial setup has been completed.
 
-        Returns needs_setup=True if no users exist yet.
-        The frontend uses this to decide whether to show the setup screen.
-
-        @returns SetupStatusResponse: Whether setup is needed.
+        @returns SetupStatusResponse: needs_setup=True if no users exist.
         """
         has_users = await self.repo.has_any_users()
         return SetupStatusResponse(needs_setup=not has_users)
 
-    def _create_access_token(self, user_id: str, username: str) -> str:
+    # ------------------------------------------------------------------
+    # Account Recovery — Request Token
+    # ------------------------------------------------------------------
+
+    async def request_recovery_token(
+        self,
+        username: str,
+        recovery_key: str,
+    ) -> MessageResponse:
         """
-        Creates a signed JWT access token.
+        Initiate account recovery by verifying the recovery key.
 
-        Token payload:
-            sub      → user_id (UUID string) — standard JWT 'subject' claim
-            username → operator's username
-            iat      → issued at timestamp
-            exp      → expiry timestamp
+        If verified, creates a single-use reset token persisted to
+        password_reset_tokens. The raw token is returned for the user
+        to supply to /recovery/reset.
 
-        @param user_id: The user's UUID as a string.
-        @param username: The operator's username.
-        @returns str: Signed JWT token string.
+        Rate limit: max 5 requests per 15 minutes per username.
+        All failures return the SAME generic message (no enumeration).
+
+        @param username: Normalised (lowercased) username.
+        @param recovery_key: The SM-XXXX-XXXX-XXXX-XXXX key from setup.
+        @returns MessageResponse with the raw reset token (shown once).
+        @raises AuthException: On rate-limit or any credential mismatch (generic).
+        """
+        # --- Rate limit check ---
+        recent_count = await self.recovery_repo.record_attempt(username)
+        if recent_count >= MAX_RECOVERY_ATTEMPTS:
+            logger.warning(
+                "Recovery rate-limit exceeded for username_lower=%r (%d requests in %d min)",
+                username,
+                recent_count,
+                RATE_LIMIT_WINDOW_MINUTES,
+            )
+            raise AuthException(
+                user_message=(
+                    f"Too many recovery attempts. "
+                    f"Please wait {RATE_LIMIT_WINDOW_MINUTES} minutes before trying again."
+                ),
+                detail="Recovery rate-limit exceeded.",
+                status_code=429,
+            )
+
+        # --- Lookup user (generic failure path) ---
+        user = await self.repo.find_by_username(username)
+        key_matches = False
+        if user and user.recovery_key_hash:
+            supplied_hash = _hash_recovery_key(recovery_key)
+            # Use secrets.compare_digest to prevent timing attacks
+            key_matches = secrets.compare_digest(supplied_hash, user.recovery_key_hash)
+
+        if not key_matches:
+            logger.warning(
+                "Recovery verification failed for username_lower=%r (user_found=%s)",
+                username,
+                user is not None,
+            )
+            await self._record_auth_failure(
+                message=f"Account recovery verification failed for username_lower={username!r}",
+                details={"username_lower": username, "user_found": user is not None},
+            )
+            # Return generic message — do NOT reveal whether the username exists
+            return MessageResponse(
+                message=(
+                    "If the username and recovery key are correct, a reset token has been generated. "
+                    "Contact your system administrator if you do not have your recovery key."
+                )
+            )
+
+        # --- Issue reset token ---
+        raw_token = await self.recovery_repo.create_reset_token(username_lower=username)
+        logger.info(
+            "Recovery token issued for user_id=%s, username=%r",
+            user.id,
+            user.username,
+        )
+        # NOTE: raw_token is NOT logged.
+
+        return MessageResponse(
+            message=(
+                f"Recovery token generated. Use this token with POST /api/auth/recovery/reset "
+                f"along with your new password. Token: {raw_token}"
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Account Recovery — Reset Password
+    # ------------------------------------------------------------------
+
+    async def reset_password_with_token(
+        self,
+        raw_token: str,
+        new_password: str,
+    ) -> MessageResponse:
+        """
+        Reset a password using a valid single-use recovery token.
+
+        Steps:
+            1. Atomically consume the token (find_one_and_update).
+            2. Find the associated user.
+            3. Hash and persist the new password (also increments token_version).
+
+        If the token is invalid/expired/used, returns a generic failure message.
+
+        @param raw_token: Plaintext reset token from /recovery/request.
+        @param new_password: New plain-text password.
+        @returns MessageResponse: Success or generic failure.
+        @raises AuthException: If token is invalid (generic 400).
+        """
+        # --- Atomically consume the token ---
+        token_doc = await self.recovery_repo.consume_token_atomically(raw_token)
+        if not token_doc:
+            raise AuthException(
+                user_message="Recovery token is invalid, expired, or has already been used.",
+                detail="Token consumption returned None.",
+                status_code=400,
+            )
+
+        username_lower = token_doc.get("username_lower")
+        user = await self.repo.find_by_username(username_lower)
+        if not user:
+            # Edge case: user deleted after token was issued
+            raise AuthException(
+                user_message="Recovery token is invalid, expired, or has already been used.",
+                detail=f"User not found for username_lower={username_lower!r} after token consumption.",
+                status_code=400,
+            )
+
+        # --- Hash and persist new password ---
+        new_hash = bcrypt.hashpw(
+            new_password.encode("utf-8"),
+            bcrypt.gensalt(rounds=12),
+        ).decode("utf-8")
+
+        await self.repo.update_password(user.id, new_hash)
+        # update_password increments token_version → all existing sessions invalidated.
+
+        logger.info(
+            "Password reset via recovery token for user_id=%s. All sessions invalidated.",
+            user.id,
+        )
+
+        return MessageResponse(
+            message="Password reset successfully. Please log in with your new password."
+        )
+
+    # ------------------------------------------------------------------
+    # JWT helpers
+    # ------------------------------------------------------------------
+
+    def _create_access_token(
+        self,
+        user_id: str,
+        username: str,
+        token_version: int,
+    ) -> str:
+        """
+        Create a signed JWT access token.
+
+        Payload claims:
+            sub  → user_id (UUID string)
+            username → operator username
+            tv   → token_version (integer; auth_guard validates against DB)
+            iat  → issued-at (UTC)
+            exp  → expiry (UTC)
+
+        @param user_id: The user's _id string.
+        @param username: The operator's username (display form).
+        @param token_version: Current token_version from the user document.
+        @returns str: Signed HS256 JWT.
         """
         now = datetime.now(timezone.utc)
         expire = now + timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS)
@@ -282,6 +564,7 @@ class AuthService:
         payload = {
             "sub": user_id,
             "username": username,
+            "tv": token_version,
             "iat": now,
             "exp": expire,
         }

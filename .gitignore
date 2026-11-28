@@ -1,109 +1,97 @@
-# ============================================================
-# POS Software — Custom .gitignore
-# Stack: React + Vite + TypeScript + Tailwind v4 (pnpm)
-#        Python backend (FastAPI/Alembic/SQLAlchemy)
-# ============================================================
+# ShopManager OS: React / TypeScript / Vite + Python / FastAPI / MongoDB
 
-
-# ── Python ───────────────────────────────────────────────────
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-*.egg
-*.egg-info/
-dist/
-build/
-*.so
-.Python
-
-# Virtual environments
-pos_venv/
-venv/
-.venv/
-env/
-ENV/
-
-# Python test / coverage
-.pytest_cache/
-.coverage
-htmlcov/
-.tox/
-.mypy_cache/
-.ruff_cache/
-
-# ── Environment & Secrets ────────────────────────────────────
-.env
-.env.local
-.env.*.local
-# Keep the example file — it's safe to commit
-!.env.example
-!backend/.env.example
-
-
-# ── Node / pnpm / Vite ───────────────────────────────────────
+# JavaScript dependencies and generated builds
 node_modules/
 dist/
 dist-ssr/
+build/
 .vite/
-*.local
-
-# pnpm
+.npm/
 .pnpm-store/
-.pnpm-debug.log*
+*.tsbuildinfo
 
-# npm / yarn (in case tooling switches)
+# Python bytecode, packages, and virtual environments
+__pycache__/
+*.py[cod]
+*.so
+*.egg
+*.egg-info/
+.eggs/
+.Python
+.venv/
+venv/
+pos_venv/
+env/
+ENV/
+
+# Test, coverage, type-checker, and linter output
+.pytest_cache/
+.coverage
+.coverage.*
+coverage/
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+.pyre/
+.hypothesis/
+playwright-report/
+test-results/
+
+# Environment files and local secrets (keep sanitized examples)
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.template
+*.local
+/.aws/
+
+# Logs and temporary files
+*.log
+logs/
+.pnpm-debug.log*
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+*.tmp
+*.temp
+*~
 
-
-# ── TypeScript ───────────────────────────────────────────────
-*.tsbuildinfo
-
-
-# ── Graphify knowledge graph outputs ─────────────────────────
-graphify-out/cache/
-graphify-out/graph.json
-graphify-out/graph.html
-graphify-out/GRAPH_REPORT.md
-graphify-out/.graphify_labels.json
-graphify-out/.graphify_python
-graphify-out/.graphify_root
-# Keep the wiki if it exists (useful docs)
-# !graphify-out/wiki/
-
-
-# ── Database ─────────────────────────────────────────────────
+# Local store data and backups; do not ignore source CSV/PDF/JSON files
+/backups/
+/exports/
+/mongodb-data/
+/data/db/
+shopmanager-backup-*.json
 *.db
+*.db-journal
 *.sqlite
+*.sqlite-journal
 *.sqlite3
+*.sqlite3-journal
 
+# Generated Graphify artifacts; retain authored wiki documentation
+/graphify-out/*
+!/graphify-out/wiki/
+!/graphify-out/wiki/**
 
-# ── OS-specific ──────────────────────────────────────────────
-.DS_Store
-Thumbs.db
-desktop.ini
-ehthumbs.db
-
-
-# ── IDE / Editor ─────────────────────────────────────────────
+# Local editor and OS files
 .vscode/
 .idea/
 *.suo
 *.ntvs*
 *.njsproj
-*.sln
-*.sw?
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
 
-
-# ── Logs ─────────────────────────────────────────────────────
-*.log
-logs/
-
-
-# ── Miscellaneous build helpers ──────────────────────────────
-audit_imports.py
-extract_ast.py
-extract_graph.py
-notebook/ 
+# Existing local analysis helpers and reference workspace
+/audit_imports.py
+/extract_ast.py
+/extract_graph.py
+/notebook/

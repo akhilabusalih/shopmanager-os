@@ -10,7 +10,7 @@ Responsibilities:
     - Return responses
 """
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Any
 from backend.modules.settings.dto import MessageResponse, SettingsResponse, UpdateSettingsRequest
 from backend.modules.settings.service import SettingsService
 
@@ -18,7 +18,7 @@ from backend.modules.settings.service import SettingsService
 class SettingsController:
     """Coordinates settings HTTP requests with SettingsService."""
 
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: Any):
         self.service = SettingsService(session)
 
     async def get_settings(self) -> SettingsResponse:

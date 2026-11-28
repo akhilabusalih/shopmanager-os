@@ -1,33 +1,33 @@
 import { createBrowserRouter } from "react-router";
 import { Root } from "./Root";
-import { Login } from "./pages/Login";
-import { LockScreen } from "./pages/LockScreen";
-import { Onboarding } from "./pages/Onboarding";
-import { Dashboard } from "./pages/Dashboard";
-import { Customers } from "./pages/Customers";
-import { Billing } from "./pages/Billing";
-import { Products } from "./pages/Products";
-import { InvoiceHistory } from "./pages/InvoiceHistory";
-import { Analytics } from "./pages/Analytics";
-import { Reports } from "./pages/Reports";
-import { Settings } from "./pages/Settings";
+
+
+
+
+
+
+
+
+
+
+
 
 export const router = createBrowserRouter([
   {
     path: "/",
     Component: Root,
     children: [
-      { index: true, Component: Dashboard },
-      { path: "login", Component: Login },
-      { path: "lock", Component: LockScreen },
-      { path: "onboarding", Component: Onboarding },
-      { path: "billing", Component: Billing },
-      { path: "customers", Component: Customers },
-      { path: "products", Component: Products },
-      { path: "history", Component: InvoiceHistory },
-      { path: "analytics", Component: Analytics },
-      { path: "reports", Component: Reports },
-      { path: "settings", Component: Settings },
+      { index: true, lazy: async () => ({ Component: (await import("./pages/Dashboard")).Dashboard }) },
+      { path: "login", lazy: async () => ({ Component: (await import("./pages/Login")).Login }) },
+      { path: "lock", lazy: async () => ({ Component: (await import("./pages/LockScreen")).LockScreen }) },
+      { path: "onboarding", lazy: async () => ({ Component: (await import("./pages/Onboarding")).Onboarding }) },
+      { path: "billing", lazy: async () => ({ Component: (await import("./pages/Billing")).Billing }) },
+      { path: "customers", lazy: async () => ({ Component: (await import("./pages/Customers")).Customers }) },
+      { path: "products", lazy: async () => ({ Component: (await import("./pages/Products")).Products }) },
+      { path: "history", lazy: async () => ({ Component: (await import("./pages/InvoiceHistory")).InvoiceHistory }) },
+      { path: "analytics", lazy: async () => ({ Component: (await import("./pages/Analytics")).Analytics }) },
+      { path: "reports", lazy: async () => ({ Component: (await import("./pages/Reports")).Reports }) },
+      { path: "settings", lazy: async () => ({ Component: (await import("./pages/Settings")).Settings }) },
     ],
   },
 ]);

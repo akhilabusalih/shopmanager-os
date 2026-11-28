@@ -3,9 +3,6 @@
 #
 # Install with:
 #   pip install -r requirements.txt
-#
-# Note: asyncpg is required for async PostgreSQL support.
-#       psycopg2-binary is required by Alembic for synchronous migrations.
 # =============================================================================
 
 # Web Framework
@@ -14,13 +11,8 @@ fastapi>=0.115.0
 # ASGI Server
 uvicorn[standard]>=0.30.0
 
-# Database — ORM and migrations
-sqlalchemy[asyncio]>=2.0.0
-alembic>=1.13.0
-
-# Database Drivers
-asyncpg>=0.29.0          # Async PostgreSQL driver (used by FastAPI app)
-psycopg2-binary>=2.9.0   # Sync PostgreSQL driver (used by Alembic migrations)
+# Database Driver (MongoDB Async)
+pymongo>=4.13.0
 
 # Data Validation
 pydantic>=2.0.0

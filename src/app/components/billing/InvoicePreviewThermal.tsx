@@ -42,7 +42,7 @@ export function InvoicePreviewThermal({
   details, customer, walkinName, walkinPhone, isWalkin, items, paymentMethod,
 }: InvoicePreviewThermalProps) {
   const shop = getShopInfo();
-  const totals = computeInvoiceTotals(items);
+  const totals = computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
 
   const custName = isWalkin ? (walkinName || "Walk-in Customer") : (customer?.name || "—");
   const custPhone = isWalkin ? walkinPhone : customer?.phone;
@@ -137,6 +137,7 @@ export function InvoicePreviewThermal({
         <Row label="Taxable Amount" value={fmt(totals.totalTaxable)} />
         <Row label="CGST" value={fmt(totals.totalCGST)} />
         <Row label="SGST" value={fmt(totals.totalSGST)} />
+        <Row label="IGST" value={fmt(totals.totalIGST)} />
       </div>
 
       <Dashes char="=" />

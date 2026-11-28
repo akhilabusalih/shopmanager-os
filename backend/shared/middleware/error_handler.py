@@ -30,9 +30,37 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from backend.shared.exceptions.app_exceptions import AppException
+from backend.config.settings import get_settings
+from backend.shared.exceptions.app_exceptions import AppException, DatabaseException
 
 logger = logging.getLogger(__name__)
+settings = get_settings()
+
+
+async def _log_diagnostic_error(
+    category: str,
+    severity: str,
+    request: Request,
+    detail: str,
+) -> None:
+    try:
+        from backend.config.database import get_database
+        from backend.modules.diagnostics.repository import DiagnosticRepository
+
+        repo = DiagnosticRepository(get_database())
+        await repo.write_log(
+            category=category,
+            severity=severity,
+            module="error_handler",
+            message=f"{request.method} {request.url.path}: {detail}",
+            details={
+                "method": request.method,
+                "path": request.url.path,
+                "query_params": dict(request.query_params),
+            },
+        )
+    except Exception:
+        pass
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -55,6 +83,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.warning(
             f"AppException [{exc.status_code}] on {request.method} {request.url.path}: {exc.detail}"
         )
+        if isinstance(exc, DatabaseException) or exc.status_code >= 500:
+            await _log_diagnostic_error(
+                category="DATABASE_ERROR" if isinstance(exc, DatabaseException) else "API_ERROR",
+                severity="ERROR",
+                request=request,
+                detail=exc.detail,
+            )
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": exc.user_message},
@@ -97,6 +132,12 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.error(
             f"Unhandled exception on {request.method} {request.url.path}: {type(exc).__name__}: {exc}",
             exc_info=True,  # Logs the full traceback
+        )
+        await _log_diagnostic_error(
+            category="API_ERROR",
+            severity="CRITICAL",
+            request=request,
+            detail=f"{type(exc).__name__}: {exc}",
         )
         return JSONResponse(
             status_code=500,

@@ -1,3 +1,4 @@
+import { fetchApi, listItems } from "../../lib/api";
 import { useState, useEffect } from "react";
 import { Search, Plus, Edit2, Eye, X, Building2, Phone, MapPin, Hash, Trash2 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -26,26 +27,11 @@ export function Customers() {
   const [isCreating, setIsCreating] = useState(false);
   const [formData, setFormData] = useState<Partial<Customer>>({});
 
-  useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      setCustomers(JSON.parse(stored));
-    } else {
-      const mockCustomers: Customer[] = [
-        { id: "CUST-001", name: "Acme Corp", phone: "9876543210", email: "contact@acme.com", address: "123 Business Park, Sector 4", city: "Mumbai", state: "Maharashtra", stateCode: "27", pincode: "400001", gstin: "27AADCB2230M1Z2" },
-        { id: "CUST-002", name: "Rahul Sharma", phone: "9876543211", email: "rahul@example.com", address: "45 MG Road", city: "Bangalore", state: "Karnataka", stateCode: "29", pincode: "560001", gstin: "29ABCDE1234F1Z5" },
-        { id: "CUST-003", name: "TechSolutions Ltd", phone: "9876543212", email: "info@techsolutions.com", address: "78 IT Park, Phase 2", city: "Pune", state: "Maharashtra", stateCode: "27", pincode: "411001", gstin: "27QWERT1234Z1Z2" },
-        { id: "CUST-004", name: "Priya Traders", phone: "9876543213", email: "priya@traders.in", address: "101 Market Street", city: "Delhi", state: "Delhi", stateCode: "07", pincode: "110001", gstin: "07ASDFG9876Q1Z3" },
-      ];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(mockCustomers));
-      setCustomers(mockCustomers);
-    }
-  }, []);
-
-  const saveCustomers = (newCustomers: Customer[]) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(newCustomers));
-    setCustomers(newCustomers);
+  const load = async () => {
+    const records = await fetchApi("/customers");
+    setCustomers(listItems(records).map((r: any) => ({ ...r, stateCode: r.state_code, gstin: r.gstin || "" })));
   };
+  useEffect(() => { load().catch(e => toast.error(e.message)); }, []);
 
   const handleClosePanel = () => {
     setSelectedCustomer(null);
@@ -70,52 +56,29 @@ export function Customers() {
 
   const handleCreate = () => {
     setSelectedCustomer(null);
-    setFormData({});
+    const defaults = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").customerDefaults || {};
+    setFormData({state: defaults.defaultState || "Kerala", stateCode: defaults.defaultStateCode || "32"});
     setIsEditing(true);
     setIsCreating(true);
   };
 
-  const handleDelete = (c: Customer) => {
-    if (confirm(`Are you sure you want to delete ${c.name}?`)) {
-      const updated = customers.filter(cust => cust.id !== c.id);
-      saveCustomers(updated);
-      toast.success(`${c.name} deleted successfully`);
-      handleClosePanel();
-    }
+  const [saving, setSaving] = useState(false);
+  const handleDelete = async (record: Customer) => {
+    if (!confirm(`Delete ${record.name}?`)) return;
+    try { await fetchApi(`/customers/${record.id}`, { method: "DELETE" }); await load(); handleClosePanel(); toast.success("Deleted"); }
+    catch (e: any) { toast.error(e.message); }
   };
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (!formData.name || !formData.phone) {
-      toast.error("Name and phone are required");
-      return;
-    }
-
-    if (isCreating) {
-      const newCustomer: Customer = {
-        id: `CUST-${String(customers.length + 1).padStart(3, '0')}`,
-        name: formData.name!,
-        phone: formData.phone!,
-        email: formData.email || "",
-        address: formData.address || "",
-        city: formData.city || "",
-        state: formData.state || "",
-        stateCode: formData.stateCode || "",
-        pincode: formData.pincode || "",
-        gstin: formData.gstin || "",
-      };
-      saveCustomers([...customers, newCustomer]);
-      toast.success(`${newCustomer.name} added successfully`);
-    } else if (selectedCustomer) {
-      const updated = customers.map(c =>
-        c.id === selectedCustomer.id ? { ...c, ...formData } : c
-      );
-      saveCustomers(updated);
-      toast.success(`${formData.name} updated successfully`);
-    }
-
-    handleClosePanel();
+    if (saving) return;
+    setSaving(true);
+    try {
+      const payload = { name: formData.name, phone: formData.phone, email: formData.email || null,
+        address: formData.address || "", city: formData.city || null, state: formData.state || "Kerala",
+        state_code: formData.stateCode || "32", pincode: formData.pincode || null, gstin: formData.gstin || null };
+      await fetchApi(isCreating ? "/customers" : `/customers/${selectedCustomer!.id}`, { method: isCreating ? "POST" : "PATCH", body: payload });
+      await load(); handleClosePanel(); toast.success("Saved");
+    } catch (error: any) { toast.error(error.message); } finally { setSaving(false); }
   };
 
   const filteredCustomers = customers.filter(c =>
@@ -256,7 +219,7 @@ export function Customers() {
                     </div>
                     <input
                       type="tel"
-                      required
+                      required={JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").customerDefaults?.requirePhone !== false}
                       readOnly={!isEditing}
                       value={formData.phone || ""}
                       onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
@@ -380,7 +343,7 @@ export function Customers() {
                       Cancel
                     </button>
                     <button
-                      type="submit"
+                      type="submit" disabled={saving}
                       className="flex-1 bg-emerald-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-emerald-700 transition-colors shadow-sm"
                     >
                       {isCreating ? "Save Customer" : "Update Customer"}

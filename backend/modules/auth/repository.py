@@ -1,130 +1,228 @@
 """
-ShopManager OS — Authentication Repository
+ShopManager OS — Authentication Repository (MongoDB)
 
 Purpose:
-    Handles all database operations for the auth module.
-    Repository is the ONLY layer that talks directly to the database.
+    Handles all database read/write operations for the auth module.
+    Repository is the ONLY layer that talks directly to MongoDB.
 
 Responsibilities:
-    - Find a user by username
-    - Find a user by ID
-    - Create a new user
-    - Check if any users exist
-    - Update user password
+    - Find user by username_lower (case-insensitive, indexed)
+    - Find user by _id
+    - Create a new user document
+    - Check if any users exist (setup gate)
+    - Update password hash
+    - Increment token_version (session invalidation)
+    - Track failed login attempts and lockout timestamps
+    - Update last_login_at on successful login
 
 Dependencies:
-    - SQLAlchemy (AsyncSession)
-    - backend.modules.auth.models (User)
-
-Usage:
-    from backend.modules.auth.repository import AuthRepository
-
-    repo = AuthRepository(session)
-    user = await repo.find_by_username("admin")
+    - pymongo AsyncDatabase
+    - backend.modules.auth.models (UserDoc)
 
 Notes:
-    - All methods receive an AsyncSession from the service layer.
-    - Repository methods do NOT commit transactions — that's the service's job.
-    - This separation makes unit testing easier (can mock the repository).
+    - All methods accept an AsyncDatabase instance.
+    - Repository methods do NOT apply business rules — that's the service's job.
+    - username_lower index ensures O(1) login lookups.
 """
 
+from __future__ import annotations
+
 import logging
-import uuid
+from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from pymongo.asynchronous.database import AsyncDatabase
 
-from backend.modules.auth.models import User
+from backend.modules.auth.models import UserDoc
 
 logger = logging.getLogger(__name__)
+
+COLLECTION = "users"
 
 
 class AuthRepository:
     """
-    Database access layer for the auth module.
-
-    Encapsulates all SQL queries related to user authentication.
+    MongoDB data-access layer for the auth module.
     """
 
-    def __init__(self, session: AsyncSession):
+    def __init__(self, db: AsyncDatabase):
+        self._col = db[COLLECTION]
+
+    # ------------------------------------------------------------------
+    # Read operations
+    # ------------------------------------------------------------------
+
+    async def find_by_username(self, username_lower: str) -> UserDoc | None:
         """
-        Initialize the repository with a database session.
+        Find a user by their normalised (lowercased) username.
 
-        @param session: AsyncSession from FastAPI's get_db dependency.
+        Uses the unique index on username_lower for an O(1) lookup.
+
+        @param username_lower: Already-lowercased username string.
+        @returns UserDoc or None.
         """
-        self.session = session
+        doc = await self._col.find_one({"username_lower": username_lower})
+        return UserDoc.from_mongo(doc)
 
-    async def find_by_username(self, username: str) -> User | None:
+    async def find_by_id(self, user_id: str) -> UserDoc | None:
         """
-        Find a user by their username.
+        Find a user by their _id (UUID string).
 
-        Used during login to retrieve the user record for password verification.
-
-        @param username: The username to search for (case-insensitive)
-        @returns User: The user record, or None if not found.
+        @param user_id: UUID string as stored in _id.
+        @returns UserDoc or None.
         """
-        stmt = select(User).where(func.lower(User.username) == username.lower())
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def find_by_id(self, user_id: uuid.UUID) -> User | None:
-        """
-        Find a user by their UUID.
-
-        Used during session validation to retrieve user details from JWT payload.
-
-        @param user_id: The user's UUID.
-        @returns User: The user record, or None if not found.
-        """
-        stmt = select(User).where(User.id == user_id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def create(self, username: str, password_hash: str) -> User:
-        """
-        Create a new user record in the database.
-
-        Note: The password must already be hashed before calling this method.
-        This method does NOT hash passwords — that's the service's responsibility.
-
-        @param username: The operator's username.
-        @param password_hash: bcrypt hash of the password.
-        @returns User: The newly created user record.
-        """
-        user = User(username=username, password_hash=password_hash)
-        self.session.add(user)
-        await self.session.flush()  # Assigns the UUID without committing
-        await self.session.refresh(user)  # Load all columns from DB
-        logger.info(f"Created new user: username={username!r}")
-        return user
+        doc = await self._col.find_one({"_id": user_id})
+        return UserDoc.from_mongo(doc)
 
     async def has_any_users(self) -> bool:
         """
-        Check if any user accounts exist in the database.
+        Check if at least one user document exists.
 
-        Used to determine if initial setup is required.
-        Returns False when the database is empty (first-time setup).
+        Uses estimated_document_count() for a non-blocking O(1) check
+        against the collection metadata (bypasses full collection scan).
 
-        @returns bool: True if at least one user exists, False otherwise.
+        @returns bool: True if any user exists, False if the collection is empty.
         """
-        stmt = select(func.count(User.id))
-        result = await self.session.execute(stmt)
-        count = result.scalar_one()
+        count = await self._col.estimated_document_count()
         return count > 0
 
-    async def update_password(self, user_id: uuid.UUID, new_password_hash: str) -> bool:
-        """
-        Update the password hash for a user.
+    # ------------------------------------------------------------------
+    # Write operations
+    # ------------------------------------------------------------------
 
-        @param user_id: The user's UUID.
-        @param new_password_hash: The new bcrypt password hash.
-        @returns bool: True if updated successfully, False if user not found.
+    async def create(
+        self,
+        username: str,
+        password_hash: str,
+        recovery_key_hash: str | None = None,
+    ) -> UserDoc:
         """
-        user = await self.find_by_id(user_id)
-        if not user:
-            return False
+        Insert a new user document.
 
-        user.password_hash = new_password_hash
-        await self.session.flush()
-        logger.info(f"Password updated for user_id={user_id}")
-        return True
+        @param username: Display username (original casing preserved).
+        @param password_hash: bcrypt hash of the password.
+        @param recovery_key_hash: SHA-256 of recovery key (optional at setup).
+        @returns UserDoc: The newly created document.
+        """
+        user = UserDoc(
+            username=username,
+            username_lower=username.lower(),
+            password_hash=password_hash,
+            recovery_key_hash=recovery_key_hash,
+        )
+        doc = user.to_mongo()
+        await self._col.insert_one(doc)
+        logger.info("Created new user: username=%r, id=%s", username, user.id)
+        return user
+
+    async def update_password(
+        self,
+        user_id: str,
+        new_password_hash: str,
+    ) -> bool:
+        """
+        Update the password hash and atomically increment token_version.
+
+        Incrementing token_version invalidates all previously issued JWTs
+        (the auth guard rejects tokens whose embedded token_version is stale).
+
+        @param user_id: The user's _id string.
+        @param new_password_hash: bcrypt hash of the new password.
+        @returns bool: True if a document was updated, False if not found.
+        """
+        result = await self._col.update_one(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "password_hash": new_password_hash,
+                    "updated_at": datetime.now(timezone.utc),
+                    "lockout_until": None,
+                    "failed_login_attempts": 0,
+                },
+                "$inc": {"token_version": 1},
+            },
+        )
+        updated = result.modified_count > 0
+        if updated:
+            logger.info("Password updated and token_version incremented for user_id=%s", user_id)
+        return updated
+
+    async def increment_token_version(self, user_id: str) -> bool:
+        """
+        Increment token_version without changing the password.
+
+        Used for explicit logout-all / session-invalidation flows.
+
+        @param user_id: The user's _id string.
+        @returns bool: True if updated.
+        """
+        result = await self._col.update_one(
+            {"_id": user_id},
+            {
+                "$inc": {"token_version": 1},
+                "$set": {"updated_at": datetime.now(timezone.utc)},
+            },
+        )
+        return result.modified_count > 0
+
+    async def record_login_success(self, user_id: str) -> None:
+        """
+        Reset failed_login_attempts, clear lockout, and update last_login_at.
+
+        Called after a successful bcrypt password verification.
+
+        @param user_id: The user's _id string.
+        """
+        now = datetime.now(timezone.utc)
+        await self._col.update_one(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "failed_login_attempts": 0,
+                    "lockout_until": None,
+                    "last_login_at": now,
+                    "updated_at": now,
+                }
+            },
+        )
+
+    async def record_failed_login(self, user_id: str, lockout_until: datetime | None) -> int:
+        """
+        Increment failed_login_attempts and optionally set lockout_until.
+
+        @param user_id: The user's _id string.
+        @param lockout_until: UTC datetime to lock the account until, or None.
+        @returns int: New failed_login_attempts value after the increment.
+        """
+        update: dict[str, Any] = {
+            "$inc": {"failed_login_attempts": 1},
+            "$set": {"updated_at": datetime.now(timezone.utc)},
+        }
+        if lockout_until is not None:
+            update["$set"]["lockout_until"] = lockout_until  # type: ignore[index]
+
+        result = await self._col.find_one_and_update(
+            {"_id": user_id},
+            update,
+            return_document=True,  # Return the AFTER document
+        )
+        return result.get("failed_login_attempts", 1) if result else 1
+
+    async def update_recovery_key_hash(self, user_id: str, recovery_key_hash: str) -> bool:
+        """
+        Store a new recovery key hash (replaces any previous key).
+
+        @param user_id: The user's _id string.
+        @param recovery_key_hash: SHA-256 hex digest of the new recovery key.
+        @returns bool: True if updated.
+        """
+        result = await self._col.update_one(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "recovery_key_hash": recovery_key_hash,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+        return result.modified_count > 0

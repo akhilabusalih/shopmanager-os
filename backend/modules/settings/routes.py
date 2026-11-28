@@ -9,10 +9,9 @@ Endpoints:
     PUT /api/settings  → Update settings (protected)
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config.database import get_db
 from backend.modules.settings.controller import SettingsController
@@ -32,7 +31,7 @@ router = APIRouter()
     ),
 )
 async def get_settings(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     controller = SettingsController(db)
@@ -50,7 +49,7 @@ async def get_settings(
 )
 async def update_settings(
     request: UpdateSettingsRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     controller = SettingsController(db)

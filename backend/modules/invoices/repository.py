@@ -1,119 +1,189 @@
 """
-ShopManager OS — Invoice Repository
+ShopManager OS — Invoice Repository (MongoDB)
+
+Responsibilities:
+  - Insert a fully-built InvoiceDoc (called inside a session transaction).
+  - Fetch by _id (with embedded items).
+  - Paginated list with date/status/search filters.
+  - Cancel an invoice (status update only; stock is handled by the service).
+  - Export (unbounded list for CSV generation).
+
+Concurrency & transactions:
+  - create_invoice_in_transaction() inserts the document and must be called
+    inside an active MongoDB session (passed from InvoiceService).
+  - All other methods operate outside transactions (read-only or simple updates).
+
+MongoDB query notes:
+  - invoice_date is stored as UTC datetime (midnight); date-range filters use
+    $gte / $lte on datetime objects.
+  - Text search on invoice_no / customer_name uses $or with $regex (case-insensitive).
+    A full-text index is not required for V1 volumes.
 """
 
-from typing import Sequence
-from uuid import UUID
+from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any, Optional
 
-from backend.modules.invoices.models import Invoice
+from pymongo.asynchronous.database import AsyncDatabase
+
+from backend.modules.invoices.models import InvoiceDoc
+
+logger = logging.getLogger(__name__)
+
+COLLECTION = "invoices"
 
 
 class InvoiceRepository:
-    def __init__(self, session: AsyncSession):
-        self.session = session
+    """MongoDB data-access layer for invoices."""
 
-    async def create(self, invoice: Invoice) -> Invoice:
-        self.session.add(invoice)
-        await self.session.flush()
-        await self.session.refresh(invoice)
+    def __init__(self, db: AsyncDatabase):
+        self._col = db[COLLECTION]
+
+    # ------------------------------------------------------------------
+    # Write
+    # ------------------------------------------------------------------
+
+    async def create_invoice_in_transaction(
+        self, invoice: InvoiceDoc, session: Any = None
+    ) -> InvoiceDoc:
+        """
+        Insert an InvoiceDoc.
+
+        @param invoice: Fully-built InvoiceDoc (invoice_no already allocated).
+        @param session: Active AsyncClientSession (for ACID transactions).
+                        Pass None on standalone MongoDB (no replica set).
+        @returns InvoiceDoc: The inserted document.
+        """
+        doc = invoice.to_mongo()
+        kwargs: dict[str, Any] = {}
+        if session is not None:
+            kwargs["session"] = session
+        await self._col.insert_one(doc, **kwargs)
+        logger.info("Invoice inserted: invoice_no=%s, id=%s", invoice.invoice_no, invoice.id)
         return invoice
 
-    async def get_by_id(self, invoice_id: UUID) -> Invoice | None:
-        stmt = select(Invoice).options(selectinload(Invoice.items)).where(Invoice.id == invoice_id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+    async def cancel_invoice(
+        self, invoice_id: str, session: Any = None
+    ) -> bool:
+        """
+        Set status to 'Cancelled' on a single invoice document.
 
-    async def get_by_invoice_no(self, invoice_no: str) -> Invoice | None:
-        stmt = select(Invoice).options(selectinload(Invoice.items)).where(Invoice.invoice_no == invoice_no)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        @returns bool: True if a document was found and updated.
+        """
+        kwargs: dict[str, Any] = {}
+        if session is not None:
+            kwargs["session"] = session
+        result = await self._col.update_one(
+            {"_id": invoice_id, "status": {"$ne": "Cancelled"}},
+            {
+                "$set": {
+                    "status": "Cancelled",
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+            **kwargs,
+        )
+        return result.modified_count > 0
 
-    async def get_all(self) -> Sequence[Invoice]:
-        stmt = select(Invoice).options(selectinload(Invoice.items)).order_by(Invoice.created_at.desc())
-        result = await self.session.execute(stmt)
-        return result.scalars().all()
+    # ------------------------------------------------------------------
+    # Read
+    # ------------------------------------------------------------------
+
+    async def get_by_id(self, invoice_id: str) -> InvoiceDoc | None:
+        doc = await self._col.find_one({"_id": invoice_id})
+        return InvoiceDoc.from_mongo(doc)
+
+    async def get_by_invoice_no(self, invoice_no: str) -> InvoiceDoc | None:
+        doc = await self._col.find_one({"invoice_no": invoice_no})
+        return InvoiceDoc.from_mongo(doc)
 
     async def get_paginated(
         self,
         page: int = 1,
         per_page: int = 20,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-        search: str | None = None
-    ) -> tuple[Sequence[Invoice], int]:
-        from sqlalchemy import or_, func
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> tuple[list[InvoiceDoc], int]:
+        """
+        Return a page of invoices plus the total count matching the filters.
 
-        stmt = select(Invoice).options(selectinload(Invoice.items))
-        
-        if start_date:
-            stmt = stmt.where(Invoice.invoice_date >= start_date)
-        if end_date:
-            stmt = stmt.where(Invoice.invoice_date <= end_date)
-        if status:
-            stmt = stmt.where(Invoice.status == status)
-        if search:
-            search_term = f"%{search}%"
-            stmt = stmt.where(
-                or_(
-                    Invoice.invoice_no.ilike(search_term),
-                    Invoice.customer_name.ilike(search_term)
-                )
-            )
+        Date strings are accepted as "YYYY-MM-DD" and converted to UTC datetime
+        range boundaries for the invoice_date field.
 
-        # Count total
-        count_stmt = select(func.count()).select_from(stmt.subquery())
-        total_result = await self.session.execute(count_stmt)
-        total = total_result.scalar_one()
+        @returns (items, total_count)
+        """
+        query = self._build_query(start_date, end_date, status, search)
 
-        # Paginate
-        stmt = stmt.order_by(Invoice.invoice_date.desc(), Invoice.created_at.desc())
-        stmt = stmt.limit(per_page).offset((page - 1) * per_page)
-        
-        result = await self.session.execute(stmt)
-        items = result.scalars().all()
-        
-        return items, total
+        total = await self._col.count_documents(query)
+
+        skip = (page - 1) * per_page
+        cursor = self._col.find(query).sort(
+            [("invoice_date", -1), ("created_at", -1)]
+        ).skip(skip).limit(per_page)
+        docs = await cursor.to_list(length=per_page)
+        return [InvoiceDoc.from_mongo(d) for d in docs], total
 
     async def get_for_export(
         self,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-        search: str | None = None
-    ) -> Sequence[Invoice]:
-        from sqlalchemy import or_
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> list[InvoiceDoc]:
+        """Return all matching invoices for CSV export (unbounded)."""
+        query = self._build_query(start_date, end_date, status, search)
+        cursor = self._col.find(query).sort(
+            [("invoice_date", -1), ("created_at", -1)]
+        )
+        docs = await cursor.to_list(length=None)
+        return [InvoiceDoc.from_mongo(d) for d in docs]
 
-        stmt = select(Invoice).options(selectinload(Invoice.items))
-        
-        if start_date:
-            stmt = stmt.where(Invoice.invoice_date >= start_date)
-        if end_date:
-            stmt = stmt.where(Invoice.invoice_date <= end_date)
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_query(
+        start_date: Optional[str],
+        end_date: Optional[str],
+        status: Optional[str],
+        search: Optional[str],
+    ) -> dict:
+        query: dict = {}
+
+        if start_date or end_date:
+            date_filter: dict = {}
+            if start_date:
+                try:
+                    dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    date_filter["$gte"] = dt
+                except ValueError:
+                    pass
+            if end_date:
+                try:
+                    # end of that day
+                    from datetime import timedelta
+                    dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    dt = dt.replace(hour=23, minute=59, second=59)
+                    date_filter["$lte"] = dt
+                except ValueError:
+                    pass
+            if date_filter:
+                query["invoice_date"] = date_filter
+
         if status:
-            stmt = stmt.where(Invoice.status == status)
+            query["status"] = status
+
         if search:
-            search_term = f"%{search}%"
-            stmt = stmt.where(
-                or_(
-                    Invoice.invoice_no.ilike(search_term),
-                    Invoice.customer_name.ilike(search_term)
-                )
-            )
+            escaped = re.escape(search)
+            query["$or"] = [
+                {"invoice_no": {"$regex": escaped, "$options": "i"}},
+                {"customer_name": {"$regex": escaped, "$options": "i"}},
+            ]
 
-        stmt = stmt.order_by(Invoice.invoice_date.desc(), Invoice.created_at.desc())
-        result = await self.session.execute(stmt)
-        return result.scalars().all()
-
-    async def update(self, invoice: Invoice) -> Invoice:
-        await self.session.flush()
-        await self.session.refresh(invoice)
-        return invoice
-
-    async def delete(self, invoice: Invoice) -> None:
-        await self.session.delete(invoice)
-        await self.session.flush()
+        return query

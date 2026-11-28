@@ -35,12 +35,20 @@ Notes:
 """
 
 import logging
+import os
+import sys
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.config.database import create_tables
+from backend.config.database import (
+    DatabaseConnectionError,
+    close_database_connection,
+    init_db_indexes,
+    verify_database_connection,
+)
 from backend.config.settings import get_settings
 from backend.shared.middleware.error_handler import register_exception_handlers
 
@@ -56,6 +64,7 @@ from backend.modules.analytics.routes import router as analytics_router    # Pha
 from backend.modules.reports.routes import router as reports_router        # Phase 8
 from backend.modules.backup.routes import router as backup_router          # Phase 9
 from backend.modules.migration.routes import router as migration_router    # Phase 10
+from backend.modules.diagnostics.routes import router as diagnostics_router
 
 settings = get_settings()
 
@@ -80,26 +89,50 @@ async def lifespan(app: FastAPI):
 
     Startup:
         - Log application start.
-        - Create database tables if they don't exist.
-          (In production, use 'alembic upgrade head' instead.)
+        - Verify database connectivity with fast timeout.
+        - Benchmark actual startup duration in milliseconds.
+    Shutdown:
+        - Gracefully close connection pools.
     """
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} [{settings.ENVIRONMENT}]")
+    t0 = time.perf_counter()
 
-    # Create tables on startup (development convenience).
-    # In production, run migrations with: alembic upgrade head
-    await create_tables()
-    
-    # Seed default templates
-    from backend.config.database import async_session_maker
-    from backend.modules.templates.service import InvoiceTemplateService
-    async with async_session_maker() as session:
-        template_service = InvoiceTemplateService(session)
+    try:
+        # Pre-flight database connectivity verification
+        db_status = await verify_database_connection()
+        await init_db_indexes()
+        from backend.modules.templates.service import InvoiceTemplateService
+        template_service = InvoiceTemplateService()
         await template_service.seed_default_templates_if_missing()
 
-    logger.info("ShopManager OS backend is ready.")
-    yield
+        startup_ms = round((time.perf_counter() - t0) * 1000, 2)
+        from backend.modules.diagnostics.service import DiagnosticService
+        diag = DiagnosticService()
+        await diag.record_event(
+            category="STARTUP",
+            severity="INFO",
+            module="main",
+            message=f"Backend started in {startup_ms}ms",
+            details={
+                "startup_ms": startup_ms,
+                "environment": settings.ENVIRONMENT,
+                "mongodb_url": settings.MONGODB_URL,
+                "is_replica_set": db_status.get("is_replica_set", False),
+                "ping_ms": db_status.get("ping_ms"),
+            },
+        )
+        logger.info(f"ShopManager OS backend is ready in {startup_ms}ms.")
+        yield
 
-    logger.info("ShopManager OS backend is shutting down.")
+    except DatabaseConnectionError:
+        # Actionable diagnostic banner already printed to stderr
+        if "PYTEST_CURRENT_TEST" in os.environ or os.getenv("TESTING", "").lower() in ("1", "true"):
+            raise
+        logger.error("Startup aborted due to database connectivity failure.")
+        raise SystemExit(1)
+    finally:
+        logger.info("ShopManager OS backend is shutting down.")
+        await close_database_connection()
 
 
 # =============================================================================
@@ -130,7 +163,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -160,6 +193,7 @@ async def health_check():
 # Phase 1 — Auth and Settings
 app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
+app.include_router(diagnostics_router, prefix="/api/settings", tags=["Diagnostics"])
 
 # Phase 2+
 app.include_router(customers_router, prefix="/api", tags=["Customers"])

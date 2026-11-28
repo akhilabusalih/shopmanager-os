@@ -1,118 +1,113 @@
 """
-ShopManager OS — Backup Repository
+ShopManager OS — Backup Repository (MongoDB)
 """
 
-from typing import Dict, List, Any
-from sqlalchemy import select, delete, insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from __future__ import annotations
 
-from backend.modules.settings.models import AppSettings
-from backend.modules.templates.models import InvoiceTemplate
-from backend.modules.customers.models import Customer
-from backend.modules.products.models import Product
-from backend.modules.invoices.models import Invoice, InvoiceItem
-from backend.modules.inventory.models import InventoryLog
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Dict, List
+
+from bson.decimal128 import Decimal128
+
+
+def _serialize_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in doc.items():
+        if isinstance(v, Decimal128):
+            out[k] = str(v.to_decimal())
+        elif isinstance(v, Decimal):
+            out[k] = str(v)
+        elif isinstance(v, datetime):
+            out[k] = v.isoformat()
+        elif isinstance(v, list):
+            out[k] = [_serialize_doc(i) if isinstance(i, dict) else i for i in v]
+        elif isinstance(v, dict):
+            out[k] = _serialize_doc(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _deserialize_value(key: str, val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, list):
+        return [_deserialize_value(key, i) if not isinstance(i, dict) else _deserialize_doc(i) for i in val]
+    if isinstance(val, dict):
+        return _deserialize_doc(val)
+    if key in {"price", "gst_rate", "rate", "subtotal", "cgst", "sgst", "igst", "total",
+               "taxable_amt", "cgst_amt", "sgst_amt", "igst_amt", "total_amt"}:
+        if key == "gst_rate" and isinstance(val, (int, float)):
+            return float(val)
+        return Decimal128(Decimal(str(val)))
+    if key in {"created_at", "updated_at", "invoice_date", "timestamp"} and isinstance(val, str):
+        try:
+            dt = datetime.fromisoformat(val)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return val
+    return val
+
+
+def _deserialize_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    return {k: _deserialize_value(k, v) for k, v in doc.items()}
 
 
 class BackupRepository:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-        
-    async def _dump_table(self, model) -> List[Dict[str, Any]]:
-        stmt = select(model)
-        result = await self.session.execute(stmt)
-        records = result.scalars().all()
-        # Convert objects to dicts
-        out = []
-        for r in records:
-            # exclude SQLAlchemy instance state
-            d = {c.name: getattr(r, c.name) for c in r.__table__.columns}
-            # Handle dates and UUIDs
-            for k, v in d.items():
-                if hasattr(v, "isoformat"):
-                    d[k] = v.isoformat()
-                elif hasattr(v, "hex"):
-                    d[k] = str(v)
-            out.append(d)
-        return out
+    def __init__(self, db: Any):
+        self.db = db
+
+    async def _dump_collection(self, collection_name: str) -> List[Dict[str, Any]]:
+        docs = await self.db[collection_name].find({}).to_list(length=None)
+        return [_serialize_doc(d) for d in docs]
 
     async def get_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
         return {
-            "settings": await self._dump_table(AppSettings),
-            "invoice_templates": await self._dump_table(InvoiceTemplate),
-            "customers": await self._dump_table(Customer),
-            "products": await self._dump_table(Product),
-            "invoices": await self._dump_table(Invoice),
-            "invoice_items": await self._dump_table(InvoiceItem),
-            "inventory_log": await self._dump_table(InventoryLog)
+            "settings": await self._dump_collection("app_settings"),
+            "invoice_templates": await self._dump_collection("invoice_templates"),
+            "customers": await self._dump_collection("customers"),
+            "products": await self._dump_collection("products"),
+            "invoices": await self._dump_collection("invoices"),
+            "inventory_logs": await self._dump_collection("inventory_logs"),
+            "counters": await self._dump_collection("counters"),
         }
 
     async def clear_database(self) -> None:
-        """
-        Deletes all data in reverse dependency order.
-        Must be called within a transaction!
-        """
-        # Order: InventoryLog -> InvoiceItem -> Invoice -> Product -> Customer -> InvoiceTemplate -> Settings
-        await self.session.execute(delete(InventoryLog))
-        await self.session.execute(delete(InvoiceItem))
-        await self.session.execute(delete(Invoice))
-        await self.session.execute(delete(Product))
-        await self.session.execute(delete(Customer))
-        await self.session.execute(delete(InvoiceTemplate))
-        await self.session.execute(delete(AppSettings))
-        await self.session.flush()
+        """Clears all business collections (preserves users & diagnostics)."""
+        for col in (
+            "inventory_logs",
+            "invoices",
+            "products",
+            "customers",
+            "invoice_templates",
+            "app_settings",
+            "counters",
+        ):
+            await self.db[col].delete_many({})
 
-    async def insert_data(self, table_name: str, rows: List[Dict[str, Any]]) -> None:
-        """
-        Inserts rows into a table using Core inserts for maximum speed and bypassing ORM validation
-        which might complain if the schema perfectly matches.
-        """
-        import uuid
-        import datetime
-        from sqlalchemy.sql.sqltypes import Date, DateTime, String
-        from sqlalchemy.dialects.postgresql import UUID as PGUUID
-
+    async def insert_data(self, collection_name: str, rows: List[Dict[str, Any]]) -> None:
         if not rows:
             return
-            
-        model_map = {
-            "settings": AppSettings,
-            "invoice_templates": InvoiceTemplate,
-            "customers": Customer,
-            "products": Product,
-            "invoices": Invoice,
-            "invoice_items": InvoiceItem,
-            "inventory_log": InventoryLog
+        col_map = {
+            "settings": "app_settings",
+            "app_settings": "app_settings",
+            "invoice_templates": "invoice_templates",
+            "customers": "customers",
+            "products": "products",
+            "invoices": "invoices",
+            "inventory_log": "inventory_logs",
+            "inventory_logs": "inventory_logs",
+            "counters": "counters",
         }
-        
-        model = model_map.get(table_name)
-        if not model:
-            raise ValueError(f"Unknown table: {table_name}")
-            
-        # Convert strings back to UUIDs and Dates for asyncpg strict typing
-        columns = {c.name: c for c in model.__table__.columns}
-        
-        for row in rows:
-            for k, v in row.items():
-                if v is None:
-                    continue
-                col = columns.get(k)
-                if col is None:
-                    continue
-                
-                # Check column type
-                if isinstance(col.type, Date):
-                    if isinstance(v, str):
-                        row[k] = datetime.datetime.strptime(v, "%Y-%m-%d").date()
-                elif isinstance(col.type, DateTime):
-                    if isinstance(v, str):
-                        try:
-                            row[k] = datetime.datetime.fromisoformat(v)
-                        except ValueError:
-                            pass
-                elif 'uuid' in str(col.type).lower():
-                    if isinstance(v, str):
-                        row[k] = uuid.UUID(v)
-                        
-        await self.session.execute(insert(model).values(rows))
-        await self.session.flush()
+        target = col_map.get(collection_name)
+        if not target:
+            raise ValueError(f"Unknown collection: {collection_name}")
+
+        docs = [_deserialize_doc(dict(r)) for r in rows]
+        for doc in docs:
+            if "_id" not in doc and "id" in doc:
+                doc["_id"] = str(doc.pop("id"))
+            elif "_id" not in doc and "key" in doc and target == "app_settings":
+                doc["_id"] = str(doc["key"])
+        await self.db[target].insert_many(docs)

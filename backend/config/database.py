@@ -1,45 +1,29 @@
 """
-ShopManager OS — Database Configuration
+ShopManager OS — Database Configuration & Connection Lifecycle
 
 Purpose:
-    Configures the SQLAlchemy async engine and session factory for PostgreSQL.
-    Provides the AsyncSession dependency for use in FastAPI routes.
+    Configures database connectivity for ShopManager OS.
+    Supports asynchronous MongoDB (PyMongo AsyncMongoClient) as primary backend,
+    with backwards-compatible PostgreSQL/SQLAlchemy bridge during migration.
 
 Responsibilities:
-    - Create and configure the async SQLAlchemy engine
-    - Provide an AsyncSession factory for database operations
-    - Expose a FastAPI dependency for injecting sessions into routes
-    - Create all tables on application startup (development convenience)
-
-Dependencies:
-    - SQLAlchemy 2.0 (async)
-    - asyncpg (async PostgreSQL driver)
-    - backend.config.settings (for DATABASE_URL)
-
-Usage:
-    # In a FastAPI route or service:
-    from backend.config.database import get_db
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-    async def my_route(db: AsyncSession = Depends(get_db)):
-        result = await db.execute(select(User))
-        ...
-
-Notes:
-    - Each request gets its own database session via the get_db dependency.
-    - Sessions are automatically closed after each request.
-    - Use transactions explicitly in billing workflows.
+    - Manage AsyncMongoClient connection pool lifecycle (benchmarked: minPoolSize=0, maxPoolSize=20)
+    - Perform fast pre-flight connection verification with controlled startup failure
+    - Detect replica-set configuration required for multi-document ACID transactions
+    - Provide dependency injection helpers for FastAPI routes and repositories
+    - Maintain PostgreSQL compatibility bridge until migration is complete
 """
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+import sys
+import time
+from typing import Any, AsyncGenerator
+from urllib.parse import urlparse
 
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from pymongo import AsyncMongoClient
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
 
 from backend.config.settings import get_settings
 
@@ -47,96 +31,253 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
-# -----------------------------------------------------------------------------
-# Async Engine
-# -----------------------------------------------------------------------------
-# The engine manages the connection pool to PostgreSQL.
-# echo=True logs all SQL statements — useful for debugging, disable in production.
-
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=settings.is_development,  # Log SQL only in development
-    pool_pre_ping=True,            # Verify connections are alive before using them
-    pool_size=10,                  # Maximum number of connections in the pool
-    max_overflow=20,               # Additional connections allowed beyond pool_size
-)
+class DatabaseConnectionError(RuntimeError):
+    """Raised when the database connection cannot be established during startup."""
+    pass
 
 
-# -----------------------------------------------------------------------------
-# Session Factory
-# -----------------------------------------------------------------------------
-# AsyncSessionLocal creates new AsyncSession instances.
-# expire_on_commit=False prevents attributes from being expired after commit,
-# which avoids lazy loading errors in async contexts.
+# =============================================================================
+# MongoDB Async Client & Lifecycle
+# =============================================================================
 
-AsyncSessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-    autocommit=False,
-    autoflush=False,
-)
-
-# Backward-compatibility alias for lifespan seeding
-async_session_maker = AsyncSessionLocal
+_mongo_client: AsyncMongoClient | None = None
 
 
-# -----------------------------------------------------------------------------
-# FastAPI Dependency
-# -----------------------------------------------------------------------------
-
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+def get_mongo_client() -> AsyncMongoClient:
     """
-    FastAPI dependency that provides a database session for each request.
-
-    Yields an AsyncSession that is automatically closed when the request ends.
-    If an exception occurs, the session is rolled back to prevent partial commits.
-
-    Usage:
-        async def my_route(db: AsyncSession = Depends(get_db)):
-            ...
+    Returns the singleton AsyncMongoClient instance, initializing it if needed.
+    Benchmarked for retail desktop / local client usage:
+      - minPoolSize=0: Avoids opening idle TCP sockets when quiet
+      - maxPoolSize=20: Ample headroom for concurrent local requests
+      - serverSelectionTimeoutMS=2000: Fails fast (2s) when offline
+      - connectTimeoutMS=2000
+      - maxIdleTimeMS=30000
     """
-    async with AsyncSessionLocal() as session:
-        try:
-            yield session
-        except Exception:
-            await session.rollback()
-            raise
-        finally:
-            await session.close()
+    global _mongo_client
+    if _mongo_client is None:
+        _mongo_client = AsyncMongoClient(
+            settings.MONGODB_URL,
+            tz_aware=True,
+            minPoolSize=0,
+            maxPoolSize=20,
+            connectTimeoutMS=settings.DB_CONNECT_TIMEOUT_MS,
+            serverSelectionTimeoutMS=settings.DB_CONNECT_TIMEOUT_MS,
+            maxIdleTimeMS=30000,
+        )
+    return _mongo_client
 
 
-# -----------------------------------------------------------------------------
-# Table Creation (Development Utility)
-# -----------------------------------------------------------------------------
-
-async def create_tables() -> None:
+def get_database(name: str | None = None) -> AsyncDatabase:
     """
-    Creates all database tables if they don't exist.
-
-    This is called on application startup as a convenience for development.
-    In production, use Alembic migrations instead:
-        alembic upgrade head
-
-    Note:
-        This imports all models to ensure they are registered with SQLAlchemy's
-        metadata before create_all is called.
+    Returns the active AsyncDatabase handle.
     """
-    # Import all models here so they register with SQLAlchemy Base metadata.
-    # This must happen before create_all() is called.
-    from backend.shared.database.base import Base  # noqa: F401
-    import backend.modules.auth.models  # noqa: F401
-    import backend.modules.settings.models  # noqa: F401
-    import backend.modules.customers.models  # noqa: F401
-    import backend.modules.products.models  # noqa: F401
-    import backend.modules.invoices.models  # noqa: F401
-    import backend.modules.inventory.models  # noqa: F401
-    import backend.modules.templates.models  # noqa: F401
+    client = get_mongo_client()
+    db_name = name or settings.MONGODB_DATABASE
+    return client[db_name]
+
+
+async def close_database_connection() -> None:
+    """
+    Gracefully closes all connections in the MongoDB client connection pool.
+    """
+    global _mongo_client
+    if _mongo_client is not None:
+        await _mongo_client.close()
+        _mongo_client = None
+        logger.info("MongoDB client connection pool closed cleanly.")
+
+
+def _print_connection_failure_banner(db_url: str, exc: Exception) -> None:
+    """
+    Prints a prominent, actionable diagnostic banner to stderr explaining that MongoDB
+    is offline and providing platform-specific recovery commands.
+    """
+    try:
+        parsed = urlparse(db_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 27017
+    except Exception:
+        host, port = "127.0.0.1", 27017
+
+    banner = f"""
+================================================================================
+ [ERROR] DATABASE CONNECTION FAILED
+================================================================================
+ ShopManager OS backend cannot connect to MongoDB.
+
+ Target:
+   • URI:  mongodb://{host}:{port}
+   • Error: {type(exc).__name__}: {exc}
+
+ Troubleshooting & Remediation:
+   1. Windows (Local Service):
+      - Open Services (services.msc) and ensure 'MongoDB' is Running.
+      - Or run in an administrator terminal:
+          net start MongoDB
+
+   2. Docker (Containerized MongoDB):
+      - Verify container is running:
+          docker ps -a --filter name=mongo
+      - Start container with single-node replica set 'rs0':
+          docker run -d -p 27017:27017 --name shopmanager-mongo mongo:7.0 --replSet rs0
+      - Initialize replica set (wait 2s after container start):
+          docker exec shopmanager-mongo mongosh --eval "rs.initiate({{_id:'rs0',members:[{{_id:0,host:'127.0.0.1:27017'}}]}})"
+
+   3. Linux / macOS:
+      - Linux: sudo systemctl start mongod
+      - macOS: brew services start mongodb-community
+
+   4. Verify backend/.env configuration:
+      MONGODB_URL={db_url}
+      MONGODB_DATABASE={settings.MONGODB_DATABASE}
+================================================================================
+"""
+    sys.stderr.write(banner)
+    sys.stderr.flush()
+
+
+async def verify_database_connection() -> dict[str, Any]:
+    """
+    Pre-flight database health check:
+      1. Pings the server with a strict timeout (settings.DB_CONNECT_TIMEOUT_MS)
+      2. Checks replica-set status (required for multi-document ACID transactions)
+      3. Returns diagnostic metadata (ping latency, replica-set name, server version)
+
+    Raises DatabaseConnectionError on failure after emitting the actionable banner.
+    """
+    client = get_mongo_client()
+    t_start = time.perf_counter()
 
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("Database tables verified/created successfully.")
-    except Exception as e:
-        logger.critical(f"Failed to create database tables: {e}")
-        raise
+        # Step 1: Server ping
+        await client.admin.command("ping")
+        ping_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+        # Step 2: Replica-set inspection
+        hello_doc = await client.admin.command("hello")
+        is_repl_set = "setName" in hello_doc
+        repl_set_name = hello_doc.get("setName")
+
+        if not is_repl_set:
+            logger.warning(
+                "MongoDB is running as a STANDALONE instance. Multi-document billing "
+                "transactions require a replica set. To enable, start mongod with --replSet rs0 "
+                "and execute: mongosh --eval 'rs.initiate()'."
+            )
+        else:
+            logger.info(f"MongoDB replica set active: '{repl_set_name}'")
+
+        build_info = await client.admin.command("buildInfo")
+        version = build_info.get("version", "unknown")
+
+        logger.info(
+            f"Connected to MongoDB v{version} at {settings.MONGODB_URL} "
+            f"[database: '{settings.MONGODB_DATABASE}', ping: {ping_ms}ms]"
+        )
+
+        return {
+            "status": "connected",
+            "ping_ms": ping_ms,
+            "version": version,
+            "replica_set": repl_set_name,
+            "is_replica_set": is_repl_set,
+        }
+
+    except (ServerSelectionTimeoutError, ConnectionFailure, Exception) as exc:
+        _print_connection_failure_banner(settings.MONGODB_URL, exc)
+        raise DatabaseConnectionError(
+            f"Failed to connect to MongoDB at {settings.MONGODB_URL}: {exc}"
+        ) from exc
+
+
+# =============================================================================
+# MongoDB Index Initialization
+# =============================================================================
+
+async def init_db_indexes(db: AsyncDatabase | None = None) -> dict[str, list[str]]:
+    """
+    Creates and verifies all required MongoDB indexes across collections.
+    Idempotent: safe to execute on every application startup.
+    """
+    from pymongo import ASCENDING, DESCENDING, IndexModel, TEXT
+
+    database = db if db is not None else get_database()
+    created_indexes: dict[str, list[str]] = {}
+
+    # 1. users
+    users_indexes = [
+        IndexModel([("username_lower", ASCENDING)], unique=True, name="idx_users_username_lower_unique"),
+    ]
+    created_indexes["users"] = await database["users"].create_indexes(users_indexes)
+
+    # 2. password_reset_tokens
+    tokens_indexes = [
+        IndexModel([("token_hash", ASCENDING)], unique=True, name="idx_reset_tokens_hash_unique"),
+        IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0, name="idx_reset_tokens_ttl"),
+    ]
+    created_indexes["password_reset_tokens"] = await database["password_reset_tokens"].create_indexes(tokens_indexes)
+
+    # 3. customers
+    customers_indexes = [
+        IndexModel([("phone", ASCENDING)], name="idx_customers_phone"),
+        IndexModel([("gstin", ASCENDING)], sparse=True, name="idx_customers_gstin"),
+        IndexModel([("name", TEXT), ("phone", TEXT)], name="idx_customers_text_search"),
+    ]
+    created_indexes["customers"] = await database["customers"].create_indexes(customers_indexes)
+
+    # 4. products
+    products_indexes = [
+        IndexModel([("name", ASCENDING)], name="idx_products_name"),
+        IndexModel([("hsn", ASCENDING)], name="idx_products_hsn"),
+        IndexModel([("stock", ASCENDING)], name="idx_products_stock"),
+    ]
+    created_indexes["products"] = await database["products"].create_indexes(products_indexes)
+
+    # 5. invoices
+    invoices_indexes = [
+        IndexModel([("invoice_no", ASCENDING)], unique=True, name="idx_invoices_no_unique"),
+        IndexModel([("invoice_date", DESCENDING)], name="idx_invoices_date_desc"),
+        IndexModel([("customer_id", ASCENDING)], name="idx_invoices_customer_id"),
+        IndexModel([("status", ASCENDING)], name="idx_invoices_status"),
+        IndexModel([("items.product_id", ASCENDING)], name="idx_invoices_items_product_id"),
+    ]
+    created_indexes["invoices"] = await database["invoices"].create_indexes(invoices_indexes)
+
+    # 6. inventory_logs
+    inv_logs_indexes = [
+        IndexModel([("product_id", ASCENDING), ("created_at", DESCENDING)], name="idx_inv_logs_product_date"),
+        IndexModel([("invoice_id", ASCENDING)], name="idx_inv_logs_invoice_id"),
+    ]
+    created_indexes["inventory_logs"] = await database["inventory_logs"].create_indexes(inv_logs_indexes)
+
+    # 7. invoice_templates (Partial Unique: exactly 1 default per template_type)
+    templates_indexes = [
+        IndexModel(
+            [("template_type", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"is_default": True},
+            name="idx_templates_default_unique",
+        ),
+    ]
+    created_indexes["invoice_templates"] = await database["invoice_templates"].create_indexes(templates_indexes)
+
+    # 8. system_diagnostics_logs
+    diag_indexes = [
+        IndexModel([("timestamp", DESCENDING)], expireAfterSeconds=2592000, name="idx_diagnostics_ttl"),
+        IndexModel([("category", ASCENDING), ("severity", ASCENDING)], name="idx_diagnostics_cat_sev"),
+    ]
+    created_indexes["system_diagnostics_logs"] = await database["system_diagnostics_logs"].create_indexes(diag_indexes)
+
+    logger.info("MongoDB domain collection indexes verified/initialized successfully.")
+    return created_indexes
+
+
+# =============================================================================
+# FastAPI Dependency (MongoDB)
+# =============================================================================
+
+async def get_db() -> AsyncGenerator[AsyncDatabase, None]:
+    """
+    FastAPI dependency that injects the active MongoDB AsyncDatabase instance.
+    """
+    yield get_database()

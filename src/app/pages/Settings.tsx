@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
-import { fetchApi } from "../../lib/api";
+import { fetchApi, allInvoices, listItems } from "../../lib/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -252,7 +252,7 @@ function BrandingUpload({
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !confirm("Replace all business data with this backup? Create a current backup first.")) return;
     const reader = new FileReader();
     reader.onload = () => onChange(reader.result as string);
     reader.readAsDataURL(file);
@@ -326,26 +326,18 @@ export function Settings() {
   useEffect(() => {
     fetchApi("/settings").then(response => {
       if (response?.settings) setSettings(s => ({ ...DEFAULT, ...response.settings }));
-    }).catch(() => {
-      if (localStorage.getItem("shopmanager_migrated") !== "true") {
-        const stored = localStorage.getItem("shopmanager_settings");
-        if (stored) try { setSettings(s => ({ ...DEFAULT, ...JSON.parse(stored) })); } catch {}
-      }
-    });
+    }).catch(e => toast.error(e.message));
   }, []);
 
   useEffect(() => {
     if (activeSection === "system") {
-      const customers = JSON.parse(localStorage.getItem("customers") || "[]").length;
-      const products = JSON.parse(localStorage.getItem("products") || "[]").length;
-      const invoices = JSON.parse(localStorage.getItem("invoices") || "[]").length;
       let storageKB = 0;
       for (const key in localStorage) {
         if (Object.prototype.hasOwnProperty.call(localStorage, key)) {
           storageKB += (localStorage.getItem(key) || "").length * 2 / 1024;
         }
       }
-      setSystemInfo({ customers, products, invoices, storageKB: Math.round(storageKB) });
+      Promise.all([fetchApi("/customers"), fetchApi("/products"), fetchApi("/invoices?per_page=1")]).then(([c,p,i]) => setSystemInfo({customers: listItems(c).length, products: listItems(p).length, invoices: i.total, storageKB: Math.round(storageKB)})).catch(e => toast.error(e.message));
     }
   }, [activeSection]);
 
@@ -361,14 +353,11 @@ export function Settings() {
   const save = async () => {
     try {
       await fetchApi("/settings", { method: "PUT", body: { settings } });
+      await fetchApi("/settings");
       setHasChanges(false);
       toast.success("Settings saved");
     } catch (error: any) {
-      if (localStorage.getItem("shopmanager_migrated") !== "true") {
-        localStorage.setItem("shopmanager_settings", JSON.stringify(settings));
-        setHasChanges(false);
-        toast.info("Offline Mode – Settings saved locally until migration");
-      } else toast.error(error.message || "Unable to save settings");
+      toast.error(error.message || "Unable to save settings");
     }
   };
 
@@ -382,7 +371,7 @@ export function Settings() {
   const downloadCSV = (rows: any[], filename: string) => {
     if (!rows.length) { toast.error("No data to export"); return; }
     const headers = Object.keys(rows[0]).join(",");
-    const body = rows.map(r => Object.values(r).map(v => `"${v}"`).join(",")).join("\n");
+    const body = rows.map(r => Object.values(r).map(v => `"${String(v ?? "").replace(/"/g, '\"\"')}"`).join(",")).join("\n");
     const blob = new Blob([headers + "\n" + body], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
     a.download = filename; a.click();
@@ -403,7 +392,7 @@ export function Settings() {
 
   const restoreBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file || !confirm("Replace all business data with this backup? Create a current backup first.")) return;
     try {
       const form = new FormData(); form.append("file", file);
       await fetchApi("/backup/import", { method: "POST", body: form });
@@ -424,7 +413,8 @@ export function Settings() {
     if (newPassword !== confirmPassword) { toast.error("Passwords do not match"); return; }
     try {
       await fetchApi("/auth/change-password", { method: "POST", body: { current_password: currentPassword, new_password: newPassword } });
-      toast.success("Password updated");
+      localStorage.removeItem("shopmanager_token");
+      window.location.assign("/login");
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword(""); setShowPasswordFields(false);
     } catch (error: any) { toast.error(error.message || "Unable to change password"); }
   };
@@ -439,7 +429,7 @@ export function Settings() {
         settings: { business_name: legacySettings.shop?.businessName, address: legacySettings.shop?.address, phone: legacySettings.shop?.phone, email: legacySettings.shop?.email, gstin: legacySettings.gst?.gstin, invoice_prefix: legacySettings.invoice?.prefix, default_gst_rate: legacySettings.productDefaults?.defaultGSTRate },
         customers: customers.map((c: any) => ({ ...c, state_code: c.state_code || c.stateCode })),
         products: products.map((p: any) => ({ ...p, gst_rate: p.gst_rate ?? p.gstRate })),
-        invoices: invoices.map((i: any) => ({ id: String(i.id), invoice_no: i.invoice_no || i.invoiceNo || String(i.id), invoice_date: i.invoice_date || i.date || new Date().toISOString().slice(0, 10), status: i.status || "Paid", customer_id: i.customer_id || i.customer?.id, customer_name: i.customer_name || i.customer?.name || i.customerName || "Walk-In", customer_phone: i.customer_phone || i.customer?.phone, customer_address: i.customer_address || i.customer?.address, customer_gstin: i.customer_gstin || i.customer?.gstin, customer_state: i.customer_state || i.customer?.state, customer_state_code: i.customer_state_code || i.customer?.stateCode, subtotal: i.subtotal || i.totalTaxable || 0, cgst: i.cgst || i.totalCGST || 0, sgst: i.sgst || i.totalSGST || 0, igst: i.igst || 0, total: i.total || i.grandTotal || 0, payment_method: i.payment_method || i.paymentMethod, items: (i.items || []).map((item: any) => ({ product_id: item.product_id || item.productId, description: item.description, hsn: item.hsn || "0000", qty: item.qty, unit: item.unit || "pcs", rate: item.rate || 0, gst_rate: item.gst_rate ?? item.gstRate ?? 0 })) })),
+        invoices: invoices.map((i: any) => ({ id: String(i.id), invoice_no: i.invoice_no || i.invoiceNo || String(i.id), invoice_date: i.invoice_date || i.date || new Date().toISOString().slice(0, 10), status: i.status || "Paid", customer_id: i.customer_id || i.customer?.id, customer_name: i.customer_name || i.customer?.name || i.customerName || "Walk-In", customer_phone: i.customer_phone || i.customer?.phone, customer_address: i.customer_address || i.customer?.address, customer_gstin: i.customer_gstin || i.customer?.gstin, customer_state: i.customer_state || i.customer?.state, customer_state_code: i.customer_state_code || i.customer?.stateCode, subtotal: i.subtotal || i.totalTaxable || 0, cgst: i.cgst || i.totalCGST || 0, sgst: i.sgst || i.totalSGST || 0, igst: i.igst || 0, total: i.total || i.grandTotal || 0, payment_method: i.payment_method || i.paymentMethod, items: (i.items || []).map((item: any) => ({ product_id: item.product_id || item.productId, description: item.description || item.desc, hsn: item.hsn || "0000", qty: item.qty, unit: item.unit || "pcs", rate: item.rate || 0, gst_rate: item.gst_rate ?? item.gstRate ?? 0 })) })),
       };
       const report = await fetchApi("/migrate/import-localstorage", { method: "POST", body: payload });
       localStorage.setItem("shopmanager_migrated", "true");
@@ -530,7 +520,7 @@ export function Settings() {
           <div className="space-y-6">
             <CardBlock title="Invoice Numbering">
               <div className="grid grid-cols-2 gap-4">
-                <Field label="Invoice Prefix" help='Will appear as "PREFIX-YEAR-001"'>
+                <Field label="Invoice Prefix" help='Uses the invoice date financial year'>
                   <Input value={settings.invoice.prefix} onChange={v => update("invoice", "prefix", v)} placeholder="INV" />
                 </Field>
                 <Field label="Starting Number">
@@ -544,7 +534,7 @@ export function Settings() {
                 </Field>
               </div>
               <div className="mt-2 px-3 py-2 bg-slate-100 rounded-lg">
-                <p className="text-xs text-slate-500">Preview: <span className="font-mono font-semibold text-slate-700">{settings.invoice.prefix}-{new Date().getFullYear()}-{String(settings.invoice.startingNumber).padStart(3, "0")}</span></p>
+                <p className="text-xs text-slate-500">Numbers use PREFIX_FYyyyy_yy-00001. Starting number applies to a new sequence; existing sequences never go backwards. The final number is allocated when an invoice is saved.</p>
               </div>
             </CardBlock>
 
@@ -803,7 +793,7 @@ export function Settings() {
             </CardBlock>
             <div className="p-3 bg-blue-50 border border-blue-100 rounded-lg flex items-start gap-2">
               <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-              <p className="text-xs text-blue-700">Branding images are stored locally in this browser. They will be embedded in printed documents but will not appear on other devices unless uploaded again.</p>
+              <p className="text-xs text-blue-700">Branding images are saved with your shop settings.</p>
             </div>
           </div>
         </div>
@@ -820,16 +810,16 @@ export function Settings() {
                 <ActionBtn onClick={createBackup} icon={Download} label="Create Backup" variant="primary" />
                 <ActionBtn onClick={() => restoreInputRef.current?.click()} icon={Upload} label="Restore Database" />
                 <input ref={restoreInputRef} type="file" accept="application/json,.json" onChange={restoreBackup} className="hidden" />
-                <ActionBtn onClick={() => toast.info("Restore backup — select a .json file")} icon={Upload} label="Restore Backup" />
+
               </div>
             </CardBlock>
 
             <CardBlock title="Export Data">
               <p className="text-xs text-slate-500 mb-3">Export individual data sets as CSV files for use in spreadsheets.</p>
               <div className="flex flex-wrap gap-2">
-                <ActionBtn onClick={() => downloadCSV(JSON.parse(localStorage.getItem("customers") || "[]"), "customers.csv")} icon={Users} label="Export Customers" disabled={localStorage.getItem("shopmanager_migrated") === "true"} />
-                <ActionBtn onClick={() => downloadCSV(JSON.parse(localStorage.getItem("products") || "[]"), "products.csv")} icon={Package} label="Export Products" disabled={localStorage.getItem("shopmanager_migrated") === "true"} />
-                <ActionBtn onClick={() => downloadCSV(JSON.parse(localStorage.getItem("invoices") || "[]"), "invoices.csv")} icon={FileText} label="Export Invoices" disabled={localStorage.getItem("shopmanager_migrated") === "true"} />
+                <ActionBtn onClick={async () => { try { downloadCSV(listItems(await fetchApi("/customers")), "customers.csv"); } catch (e: any) { toast.error(e.message); } }} icon={Users} label="Export Customers"  />
+                <ActionBtn onClick={async () => { try { downloadCSV(listItems(await fetchApi("/products")), "products.csv"); } catch (e: any) { toast.error(e.message); } }} icon={Package} label="Export Products"  />
+                <ActionBtn onClick={async () => { try { downloadCSV(await allInvoices(), "invoices.csv"); } catch (e: any) { toast.error(e.message); } }} icon={FileText} label="Export Invoices"  />
               </div>
             </CardBlock>
 
@@ -843,16 +833,16 @@ export function Settings() {
             <DangerBlock title="Danger Zone">
               <p className="text-xs text-red-700 mb-3">These actions permanently delete data and cannot be undone. Create a backup before proceeding.</p>
               <div className="flex flex-wrap gap-2">
-                <ActionBtn onClick={() => clearData("invoices", "Invoice History")} icon={Trash2} label="Clear Invoices" variant="danger" />
-                <ActionBtn onClick={() => clearData("customers", "All Customers")} icon={Trash2} label="Clear Customers" variant="danger" />
-                <ActionBtn onClick={() => clearData("products", "All Products")} icon={Trash2} label="Clear Products" variant="danger" />
+                <ActionBtn onClick={() => clearData("invoices", "Invoice History")} icon={Trash2} label="Clear Legacy Browser Invoices" variant="danger" />
+                <ActionBtn onClick={() => clearData("customers", "All Customers")} icon={Trash2} label="Clear Legacy Browser Customers" variant="danger" />
+                <ActionBtn onClick={() => clearData("products", "All Products")} icon={Trash2} label="Clear Legacy Browser Products" variant="danger" />
                 <ActionBtn
                   onClick={() => {
-                    if (!confirm("This will reset ALL application data including settings. Are you absolutely sure?")) return;
+                    if (!confirm("This resets this browser cache only. Database records are preserved. Are you absolutely sure?")) return;
                     localStorage.clear();
-                    toast.success("All data cleared. Please refresh.");
+                    window.location.assign("/login");
                   }}
-                  icon={RefreshCw} label="Reset Everything" variant="danger"
+                  icon={RefreshCw} label="Reset Browser Cache" variant="danger"
                 />
               </div>
             </DangerBlock>
@@ -868,7 +858,7 @@ export function Settings() {
             <CardBlock title="Account">
               <div className="space-y-4">
                 <Field label="Operator Username">
-                  <Input value={settings.security.username} onChange={v => update("security", "username", v)} placeholder="admin" />
+                  <p className="p-2 border rounded">{sessionStorage.getItem("shopmanager_username") || "admin"}</p><p className="text-xs text-slate-500">Operator username is fixed after setup.</p>
                 </Field>
 
                 {!showPasswordFields ? (
@@ -979,7 +969,7 @@ export function Settings() {
                 ["Customers", `${systemInfo.customers} records`],
                 ["Products", `${systemInfo.products} records`],
                 ["Invoices", `${systemInfo.invoices} records`],
-                ["Storage Used", `~${systemInfo.storageKB} KB (localStorage)`],
+                ["Storage Used", `~${systemInfo.storageKB} KB (browser cache)`],
               ].map(([k, v]) => (
                 <div key={k} className="flex justify-between py-2.5 border-b border-slate-100 last:border-0">
                   <span className="text-sm text-slate-500">{k}</span>

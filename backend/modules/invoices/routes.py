@@ -1,146 +1,165 @@
 """
-ShopManager OS — Invoice Routes
+ShopManager OS — Invoice Routes (MongoDB)
+
+All endpoints preserved exactly (same paths, methods, response models).
+get_db() now yields AsyncDatabase; controllers receive it as Any.
 """
 
-from typing import Sequence
+from __future__ import annotations
+
+import csv
+import io
+from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
+from backend.config.database import get_db
 from backend.modules.invoices.controller import InvoiceController
 from backend.modules.invoices.dto import InvoiceCreate, InvoiceResponse
+from backend.shared.dto.pagination import PaginatedResponse
 from backend.shared.middleware.auth_guard import get_current_user
-
 
 router = APIRouter(
     prefix="/invoices",
     tags=["Invoices"],
-    dependencies=[Depends(get_current_user)]
+    dependencies=[Depends(get_current_user)],
 )
+
 
 @router.post(
     "",
     response_model=InvoiceResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a new invoice"
+    summary="Create a new invoice",
 )
 async def create_invoice(
     data: InvoiceCreate,
-    response: InvoiceResponse = Depends(InvoiceController.create_invoice)
+    db: Annotated[Any, Depends(get_db)],
 ) -> InvoiceResponse:
-    return response
+    return await InvoiceController.create_invoice(data, db)
 
-
-from backend.shared.dto.pagination import PaginatedResponse
-from fastapi.responses import PlainTextResponse
 
 @router.get(
     "/export",
     response_class=PlainTextResponse,
-    summary="Export invoices to CSV"
+    summary="Export invoices to CSV",
 )
 async def export_invoices(
-    response: PlainTextResponse = Depends(InvoiceController.export_invoices)
+    db: Annotated[Any, Depends(get_db)],
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    search: Optional[str] = None,
 ) -> PlainTextResponse:
-    return response
+    return await InvoiceController.export_invoices(
+        db, start_date=start_date, end_date=end_date,
+        status=status_filter, search=search,
+    )
+
 
 @router.get(
     "/next-number",
-    summary="Get next invoice number"
+    summary="Get preview of next invoice number (non-reserving)",
 )
 async def get_next_invoice_number(
-    response: dict = Depends(InvoiceController.get_next_invoice_number)
+    db: Annotated[Any, Depends(get_db)],
 ) -> dict:
-    return response
+    return await InvoiceController.get_next_invoice_number(db)
+
 
 @router.get(
     "",
     response_model=PaginatedResponse[InvoiceResponse],
-    summary="Get all invoices"
+    summary="Get paginated invoices",
 )
 async def get_all_invoices(
-    response: PaginatedResponse[InvoiceResponse] = Depends(InvoiceController.get_all_invoices)
+    db: Annotated[Any, Depends(get_db)],
+    page: int = 1,
+    per_page: int = 20,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    search: Optional[str] = None,
 ) -> PaginatedResponse[InvoiceResponse]:
-    return response
+    return await InvoiceController.get_all_invoices(
+        db, page=page, per_page=per_page, start_date=start_date,
+        end_date=end_date, status=status_filter, search=search,
+    )
 
-
-from fastapi import Query
-from fastapi.responses import HTMLResponse
-from backend.modules.templates.service import InvoiceTemplateService
-from backend.modules.templates.rendering_service import TemplateRenderingService
-from backend.config.database import get_db
 
 @router.get(
     "/{invoice_id}/html",
     response_class=HTMLResponse,
-    summary="Get invoice as rendered HTML (A4)"
+    summary="Get invoice as rendered HTML (A4)",
 )
 async def get_invoice_html(
     invoice_id: UUID,
+    db: Annotated[Any, Depends(get_db)],
     template_type: str = Query("a4", description="a4 or thermal"),
-    session = Depends(get_db)
 ) -> HTMLResponse:
-    # 1. Get Invoice
     from backend.modules.invoices.service import InvoiceService
-    inv_service = InvoiceService(session)
-    invoice = await inv_service.get_invoice(invoice_id)
-    
-    # 2. Get Settings
-    from backend.modules.settings.service import AppSettingsService
-    settings_service = AppSettingsService(session)
-    settings = await settings_service.get_settings()
-    
-    # 3. Get Template
-    template_service = InvoiceTemplateService(session)
+    from backend.modules.settings.service import SettingsService
+    from backend.modules.templates.service import InvoiceTemplateService
+    from backend.modules.templates.rendering_service import TemplateRenderingService
+
+    inv_service = InvoiceService(db)
+    invoice = await inv_service.get_invoice(str(invoice_id))
+
+    settings_service = SettingsService(db)
+    settings = (await settings_service.get_settings()).settings
+
+    template_service = InvoiceTemplateService(db)
     template = await template_service.get_default_template(template_type)
-    
-    # 4. Render
+
     html_content = TemplateRenderingService.render_html(template, invoice, settings)
     return HTMLResponse(content=html_content)
+
 
 @router.get(
     "/{invoice_id}/thermal",
     response_class=HTMLResponse,
-    summary="Get invoice as rendered HTML (Thermal)"
+    summary="Get invoice as rendered HTML (Thermal)",
 )
 async def get_invoice_thermal(
     invoice_id: UUID,
-    session = Depends(get_db)
+    db: Annotated[Any, Depends(get_db)],
 ) -> HTMLResponse:
-    # Delegate to the same logic, forcing template_type="thermal"
-    return await get_invoice_html(invoice_id=invoice_id, template_type="thermal", session=session)
+    return await get_invoice_html(invoice_id=invoice_id, db=db, template_type="thermal")
+
 
 @router.get(
     "/{invoice_id}",
     response_model=InvoiceResponse,
-    summary="Get an invoice by ID"
+    summary="Get an invoice by ID",
 )
 async def get_invoice(
     invoice_id: UUID,
-    response: InvoiceResponse = Depends(InvoiceController.get_invoice)
+    db: Annotated[Any, Depends(get_db)],
 ) -> InvoiceResponse:
-    return response
+    return await InvoiceController.get_invoice(invoice_id, db)
 
 
 @router.post(
     "/{invoice_id}/cancel",
     response_model=InvoiceResponse,
-    summary="Cancel an invoice"
+    summary="Cancel an invoice",
 )
 async def cancel_invoice(
     invoice_id: UUID,
-    response: InvoiceResponse = Depends(InvoiceController.cancel_invoice)
+    db: Annotated[Any, Depends(get_db)],
 ) -> InvoiceResponse:
-    return response
+    return await InvoiceController.cancel_invoice(invoice_id, db)
 
 
 @router.delete(
     "/{invoice_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete an invoice"
+    summary="Hard-delete a cancelled invoice",
 )
 async def delete_invoice(
     invoice_id: UUID,
-    _: None = Depends(InvoiceController.delete_invoice)
+    db: Annotated[Any, Depends(get_db)],
 ) -> None:
-    return None
+    await InvoiceController.delete_invoice(invoice_id, db)

@@ -23,19 +23,33 @@ class DatabaseTemplateLoader(BaseLoader):
 
 class TemplateRenderingService:
     @staticmethod
-    def render_html(template: InvoiceTemplate, invoice: Invoice, settings: AppSettings) -> str:
+    def render_html(template: InvoiceTemplate, invoice: Invoice, settings: dict) -> str:
         """
         Takes an InvoiceTemplate, an Invoice, and AppSettings.
         Returns the compiled HTML string.
         """
-        env = Environment(loader=DatabaseTemplateLoader(template.content), autoescape=True)
+        # Existing installations may still contain the original shipped templates.
+        # Supply their flat aliases while all new templates use the canonical schema.
+        settings = {**settings,
+                    "shop_name": settings.get("shop", {}).get("businessName", ""),
+                    "shop_address": settings.get("shop", {}).get("address", ""),
+                    "shop_phone": settings.get("shop", {}).get("phone", ""),
+                    "shop_city": settings.get("shop", {}).get("city", ""),
+                    "shop_gstin": settings.get("gst", {}).get("gstin", "")}
+        content = template.content
+        if invoice.igst and template.template_type == "thermal" and "invoice.igst" not in content:
+            content = content.replace('<div class="totals">', '<div class="totals"><p>IGST: {{ "%.2f"|format(invoice.igst) }}</p>')
+        if template.template_type == "thermal":
+            width = settings.get("print", {}).get("thermalWidth", "80mm")
+            if width not in ("58mm", "80mm"):
+                width = "80mm"
+            content = content.replace("width: 80mm", f"box-sizing: border-box; width: {width}")
+        env = Environment(loader=DatabaseTemplateLoader(content), autoescape=True)
         
         # We also pass a format filter for currency if needed, though Jinja2 has string formatting
         jinja_template = env.get_template("invoice_template")
         
-        # Serialize the SQLAlchemy models to dicts for easy access in Jinja
-        # Or we can just pass the models directly since Jinja supports property access
-        
+        # Pass MongoDB document models/dicts directly since Jinja supports attribute & dict access
         html_content = jinja_template.render(
             invoice=invoice,
             settings=settings

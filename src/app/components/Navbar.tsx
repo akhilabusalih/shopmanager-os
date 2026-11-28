@@ -10,14 +10,10 @@ interface NavbarProps {
 export function Navbar({ onSearchClick }: NavbarProps) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(localStorage.getItem("shopmanager_dark") === "true");
   const [showPower, setShowPower] = useState(false);
 
-  const notifications = [
-    { id: 1, title: "New invoice created", time: "2 mins ago", unread: true },
-    { id: 2, title: "Low stock alert: Wireless Mouse", time: "10 mins ago", unread: true },
-    { id: 3, title: "Payment received from Acme Corp", time: "1 hour ago", unread: false },
-  ];
+  const notifications: {id: number; title: string; time: string; unread: boolean}[] = [];
 
   return (
     <>
@@ -45,21 +41,11 @@ export function Navbar({ onSearchClick }: NavbarProps) {
 
       {/* Actions */}
       <div className="flex items-center gap-2 ml-4">
-        {/* Quick Actions */}
-        <motion.button
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          className="p-2 hover:bg-slate-100 rounded-lg transition-colors relative group"
-          title="Quick Actions"
-        >
-          
-        </motion.button>
-
         {/* Dark Mode Toggle */}
         <motion.button
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
-          onClick={() => setDarkMode(!darkMode)}
+          onClick={() => { const next = !darkMode; setDarkMode(next); document.documentElement.classList.toggle("dark", next); localStorage.setItem("shopmanager_dark", String(next)); }}
           className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
         >
           {darkMode ? (

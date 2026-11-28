@@ -2,11 +2,10 @@
 ShopManager OS — Product Controller
 """
 
-from typing import Sequence
+from typing import Any, Sequence
 from uuid import UUID
 
 from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config.database import get_db
 from backend.modules.products.dto import ProductCreate, ProductResponse, ProductStockUpdate, ProductUpdate
@@ -14,7 +13,7 @@ from backend.modules.products.repository import ProductRepository
 from backend.modules.products.service import ProductService
 
 
-def get_product_service(session: AsyncSession = Depends(get_db)) -> ProductService:
+def get_product_service(session: Any = Depends(get_db)) -> ProductService:
     repository = ProductRepository(session)
     return ProductService(repository)
 

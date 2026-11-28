@@ -1,28 +1,30 @@
 """
-ShopManager OS — Product Database Model
+ShopManager OS — Product Document Model (MongoDB)
 """
 
-from sqlalchemy import Float, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from decimal import Decimal
 
-from backend.shared.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from backend.shared.database.mongo_model import BaseMongoModel
 
 
-class Product(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+class ProductDoc(BaseMongoModel):
     """
-    Represents an inventory item in ShopManager OS.
-
-    Table: products
+    MongoDB document entity for inventory items.
+    Stored in collection 'products' with price and gst_rate as Decimal128.
     """
 
-    __tablename__ = "products"
-
-    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
-    hsn: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
-    price: Mapped[float] = mapped_column(Float, nullable=False)
-    stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    unit: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    gst_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    description: str = ""
+    category: str = ""
+    name: str
+    hsn: str
+    price: Decimal
+    stock: int = 0
+    unit: str | None = None
+    gst_rate: Decimal | None = None
+    low_stock_threshold: int = 5
 
     def __repr__(self) -> str:
         return f"<Product id={self.id} name={self.name!r} stock={self.stock}>"
+
+
+Product = ProductDoc

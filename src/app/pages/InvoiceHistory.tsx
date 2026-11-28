@@ -1,3 +1,4 @@
+import { allInvoices, printInvoice, fetchApi } from "../../lib/api";
 import { useState, useEffect } from "react";
 import { Search, Filter, Printer, ExternalLink, Calendar, Receipt, Download, Eye, X, ArrowUpDown } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -5,6 +6,7 @@ import { toast } from "sonner";
 
 type Invoice = {
   id: string;
+  invoiceNo?: string;
   date: string;
   customer: {
     name: string;
@@ -38,12 +40,19 @@ export function InvoiceHistory() {
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
 
-  useEffect(() => {
-    const stored = localStorage.getItem("invoices");
-    if (stored) {
-      setInvoices(JSON.parse(stored));
-    }
-  }, []);
+  const load = async () => {
+    const rows = await allInvoices();
+    setInvoices(rows.map((r: any) => ({ ...r, invoiceNo: r.invoice_no, date: r.invoice_date,
+      customer: {name: r.customer_name, gstin: r.customer_gstin, state: r.customer_state},
+      items: r.items.map((i: any) => ({...i, desc: i.description})) })));
+  };
+  useEffect(() => { load().catch(e => toast.error(e.message)); }, []);
+  const cancelInvoice = async (id: string) => {
+    if (!confirm("Cancel this invoice and restore its stock?")) return;
+    try { await fetchApi(`/invoices/${id}/cancel`, {method: "POST"}); await load(); setSelectedInvoice(null); toast.success("Invoice cancelled"); }
+    catch (e: any) { toast.error(e.message); }
+  };
+  const reprint = (id: string) => printInvoice(id).catch(e => toast.error(e.message));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -65,7 +74,7 @@ export function InvoiceHistory() {
       inv.status
     ]);
 
-    const csv = [headers, ...rows].map(row => row.join(",")).join("\n");
+    const csv = [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '\"\"')}"`).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -78,7 +87,7 @@ export function InvoiceHistory() {
   const filteredAndSortedInvoices = invoices
     .filter(inv => {
       const matchesSearch =
-        inv.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (inv.invoiceNo || inv.id).toLowerCase().includes(searchTerm.toLowerCase()) ||
         inv.customer.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         inv.customer.gstin?.toLowerCase().includes(searchTerm.toLowerCase());
 
@@ -238,14 +247,14 @@ export function InvoiceHistory() {
               <tbody className="divide-y divide-slate-200">
                 {filteredAndSortedInvoices.map((inv, index) => (
                   <motion.tr
-                    key={inv.id}
+                    key={inv.invoiceNo || inv.id}
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: index * 0.03 }}
                     className="hover:bg-slate-50 transition-colors"
                   >
                     <td className="py-3 px-6 text-sm text-slate-600">{new Date(inv.date).toLocaleDateString()}</td>
-                    <td className="py-3 px-6 text-sm font-medium text-slate-900">{inv.id}</td>
+                    <td className="py-3 px-6 text-sm font-medium text-slate-900">{inv.invoiceNo || inv.id}</td>
                     <td className="py-3 px-6 text-sm text-slate-800">{inv.customer.name}</td>
                     <td className="py-3 px-6 text-sm text-slate-500 font-mono">{inv.customer.gstin || "N/A"}</td>
                     <td className="py-3 px-6 text-sm text-slate-900 font-bold text-right">{inv.total.toFixed(2)}</td>
@@ -268,7 +277,7 @@ export function InvoiceHistory() {
                           <Eye className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => toast.info("Print feature coming soon")}
+                          onClick={() => reprint(inv.id)}
                           className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200 rounded"
                           title="Print/Reprint"
                         >
@@ -307,7 +316,7 @@ export function InvoiceHistory() {
               className="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-auto"
             >
               <div className="sticky top-0 bg-white border-b border-slate-200 p-4 flex items-center justify-between z-10">
-                <h3 className="text-lg font-bold text-slate-800">Invoice Details - {selectedInvoice.id}</h3>
+                <h3 className="text-lg font-bold text-slate-800">Invoice Details - {selectedInvoice.invoiceNo || selectedInvoice.id}</h3>
                 <button
                   onClick={() => setSelectedInvoice(null)}
                   className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-md"
@@ -320,7 +329,7 @@ export function InvoiceHistory() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <p className="text-sm text-slate-600 mb-1">Invoice Number</p>
-                    <p className="font-medium text-slate-900">{selectedInvoice.id}</p>
+                    <p className="font-medium text-slate-900">{selectedInvoice.invoiceNo || selectedInvoice.id}</p>
                   </div>
                   <div>
                     <p className="text-sm text-slate-600 mb-1">Date</p>
@@ -382,8 +391,9 @@ export function InvoiceHistory() {
                 </div>
 
                 <div className="flex gap-3 pt-4 border-t border-slate-200">
+                  {selectedInvoice.status !== "Cancelled" && <button onClick={() => cancelInvoice(selectedInvoice.id)} className="px-4 py-2 border rounded text-red-700">Cancel invoice</button>}
                   <button
-                    onClick={() => toast.info("Print feature coming soon")}
+                    onClick={() => reprint(selectedInvoice!.id)}
                     className="flex-1 flex items-center justify-center gap-2 bg-indigo-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors"
                   >
                     <Printer className="w-4 h-4" /> Print Invoice

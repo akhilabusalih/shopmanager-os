@@ -15,7 +15,19 @@ class CustomerService:
     def __init__(self, repository: CustomerRepository):
         self.repository = repository
 
+    async def _validate_requirements(self, values):
+        from backend.modules.settings.repository import SettingsRepository
+        from backend.shared.exceptions.app_exceptions import BadRequestException
+        settings = await SettingsRepository(self.repository.db).get_settings() or {}
+        defaults = settings.get("customerDefaults", {})
+        for key, setting, fallback in (("phone", "requirePhone", True), ("gstin", "requireGSTIN", False), ("address", "requireAddress", False)):
+            if defaults.get(setting, fallback) and not (values.get(key) or "").strip():
+                raise BadRequestException(f"Customer {key} is required by shop settings")
+        if values.get("phone") and len(values["phone"].strip()) < 10:
+            raise BadRequestException("Phone must contain at least 10 characters")
+
     async def create_customer(self, data: CustomerCreate) -> Customer:
+        await self._validate_requirements(data.model_dump())
         customer = Customer(
             name=data.name,
             phone=data.phone,
@@ -42,10 +54,13 @@ class CustomerService:
         customer = await self.get_customer(customer_id)
         
         update_data = data.model_dump(exclude_unset=True)
-        for key, value in update_data.items():
-            setattr(customer, key, value)
-            
-        return await self.repository.update(customer)
+        await self._validate_requirements({**customer.model_dump(), **update_data})
+        from backend.shared.exceptions.app_exceptions import BadRequestException
+        query = {"_id": str(customer_id)}
+        result = await self.repository.collection.update_one(query, {"$set": update_data})
+        if not result.matched_count:
+            raise BadRequestException("Record changed; reload and retry")
+        return await self.get_customer(customer_id)
 
     async def delete_customer(self, customer_id: UUID) -> None:
         customer = await self.get_customer(customer_id)

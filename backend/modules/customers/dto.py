@@ -4,14 +4,14 @@ ShopManager OS — Customer DTOs
 
 from datetime import datetime
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
 from backend.shared.validators.gstin_validator import validate_gstin
 
 
 class CustomerBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    phone: str = Field(..., min_length=10, max_length=20)
+    phone: str = Field(default="", max_length=20)
     email: str | None = Field(default=None, max_length=100)
     
     address: str = Field(default="")
@@ -37,8 +37,15 @@ class CustomerCreate(CustomerBase):
 
 
 class CustomerUpdate(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_required_nulls(cls, values):
+        if isinstance(values, dict) and any(k in values and values[k] is None for k in ['name', 'phone', 'address', 'state', 'state_code']):
+            raise ValueError("Required fields cannot be null")
+        return values
+
     name: str | None = Field(default=None, min_length=1, max_length=100)
-    phone: str | None = Field(default=None, min_length=10, max_length=20)
+    phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=100)
     
     address: str | None = Field(default=None)

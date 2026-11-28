@@ -60,6 +60,8 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
 
   // Lock session — go straight to lock screen
   const handleLock = () => {
+    localStorage.removeItem("shopmanager_token");
+    sessionStorage.setItem("shopmanager_locked", "true");
     onClose();
     navigate("/lock");
   };

@@ -17,8 +17,6 @@ Dependencies:
 import logging
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from backend.modules.settings.dto import MessageResponse, SettingsResponse, UpdateSettingsRequest
 from backend.modules.settings.repository import SettingsRepository
 
@@ -97,7 +95,7 @@ class SettingsService:
     Business logic for managing application settings.
     """
 
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: Any):
         self.session = session
         self.repo = SettingsRepository(session)
 
@@ -130,8 +128,7 @@ class SettingsService:
         @param request: The settings update request with new settings values.
         @returns MessageResponse: Success confirmation.
         """
-        async with self.session.begin():
-            await self.repo.save_settings(request.settings)
+        await self.repo.save_settings(self._merge_with_defaults(request.settings))
 
         logger.info("Application settings updated successfully.")
         return MessageResponse(message="Settings saved successfully.")

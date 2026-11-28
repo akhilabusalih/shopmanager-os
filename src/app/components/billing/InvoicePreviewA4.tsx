@@ -17,7 +17,7 @@ export function InvoicePreviewA4({
   details, customer, walkinName, walkinPhone, isWalkin, items,
 }: InvoicePreviewA4Props) {
   const shop = getShopInfo();
-  const totals = computeInvoiceTotals(items);
+  const totals = computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
 
   const billTo = isWalkin
     ? { name: walkinName || "Walk-in Customer", phone: walkinPhone, gstin: "", address: "", state: "", stateCode: "" }
@@ -181,6 +181,7 @@ export function InvoicePreviewA4({
             { label: "Taxable Amount", val: totals.totalTaxable, bold: false },
             { label: `CGST`, val: totals.totalCGST, bold: false },
             { label: `SGST`, val: totals.totalSGST, bold: false },
+            { label: `IGST`, val: totals.totalIGST, bold: false },
             { label: "Grand Total", val: totals.grandTotal, bold: true },
           ].map(({ label, val, bold }) => (
             <div

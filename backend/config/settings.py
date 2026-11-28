@@ -58,7 +58,12 @@ class Settings(BaseSettings):
     DEBUG: bool = True
 
     # ── Database ─────────────────────────────────────────────────────────────
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/shopmanager"
+    MONGODB_URL: str = "mongodb://localhost:27017"
+    MONGODB_DATABASE: str = "shopmanager"
+    DB_CONNECT_TIMEOUT_MS: int = 2000
+
+    # ── Operational State ────────────────────────────────────────────────────
+    MAINTENANCE_MODE: bool = False
 
     # ── Security ─────────────────────────────────────────────────────────────
     SECRET_KEY: str = "change-this-in-production"
@@ -113,14 +118,6 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         """Returns True if the application is running in development mode."""
         return self.ENVIRONMENT.lower() == "development"
-
-    @property
-    def sync_database_url(self) -> str:
-        """
-        Returns a synchronous database URL for Alembic migrations.
-        Alembic does not support async drivers, so we replace asyncpg with psycopg2.
-        """
-        return self.DATABASE_URL.replace("postgresql+asyncpg", "postgresql+psycopg2")
 
 
 @lru_cache

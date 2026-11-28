@@ -2,11 +2,10 @@
 ShopManager OS — Customer Controller
 """
 
-from typing import Sequence
+from typing import Any, Sequence
 from uuid import UUID
 
 from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config.database import get_db
 from backend.modules.customers.dto import CustomerCreate, CustomerResponse, CustomerUpdate
@@ -14,7 +13,7 @@ from backend.modules.customers.repository import CustomerRepository
 from backend.modules.customers.service import CustomerService
 
 
-def get_customer_service(session: AsyncSession = Depends(get_db)) -> CustomerService:
+def get_customer_service(session: Any = Depends(get_db)) -> CustomerService:
     repository = CustomerRepository(session)
     return CustomerService(repository)
 

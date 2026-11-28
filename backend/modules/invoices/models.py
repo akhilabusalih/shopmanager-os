@@ -1,97 +1,102 @@
 """
-ShopManager OS — Invoice Database Model
+ShopManager OS — Invoice, InvoiceItem & InventoryLog Document Models (MongoDB)
 """
 
+from __future__ import annotations
+
 import uuid
-from sqlalchemy import Float, ForeignKey, Integer, String, Text, Date
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from datetime import datetime
+from decimal import Decimal
+from typing import Optional
 
-from backend.shared.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from pydantic import Field
 
-
-class Invoice(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """
-    Represents a finalized or pending invoice.
-
-    Table: invoices
-    """
-
-    __tablename__ = "invoices"
-
-    invoice_no: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
-    invoice_date: Mapped[str] = mapped_column(Date, nullable=False) # Maps to PostgreSQL DATE
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="Paid")
-    
-    # Customer Snapshot
-    # Why? We store a snapshot of the customer details at the time of billing.
-    customer_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    customer_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    customer_address: Mapped[str | None] = mapped_column(Text, nullable=True)
-    customer_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
-    customer_state: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    customer_state_code: Mapped[str | None] = mapped_column(String(5), nullable=True)
-
-    # Financials
-    subtotal: Mapped[float] = mapped_column(Float, nullable=False)
-    cgst: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    sgst: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    igst: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    total: Mapped[float] = mapped_column(Float, nullable=False)
-
-    payment_method: Mapped[str | None] = mapped_column(String(50), nullable=True)
-
-    # Optional foreign key to Customers table if it was an existing customer
-    customer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("customers.id"), nullable=True)
-
-    items: Mapped[list["InvoiceItem"]] = relationship(
-        "InvoiceItem", back_populates="invoice", cascade="all, delete-orphan"
-    )
-
-    def __repr__(self) -> str:
-        return f"<Invoice id={self.id} invoice_no={self.invoice_no!r}>"
+from backend.shared.database.mongo_model import (
+    BaseMongoModel,
+    convert_from_bson_types,
+    convert_to_bson_types,
+)
 
 
-class InvoiceItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """
-    Represents a line item in an invoice.
+class InvoiceItemDoc(BaseMongoModel):
+    """Embedded line-item inside an InvoiceDoc."""
 
-    Table: invoice_items
-    """
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="Item UUID.")
+    product_id: Optional[str] = Field(default=None, description="Product _id if linked.")
+    description: str = Field(..., description="Product name snapshot at billing time.")
+    hsn: str = Field(..., description="HSN code snapshot.")
+    qty: int = Field(..., gt=0, description="Quantity sold.")
+    unit: Optional[str] = Field(default=None, description="Unit of measure.")
+    rate: Decimal = Field(..., description="Unit price (ex-GST) in INR.")
+    gst_rate: float = Field(..., description="GST rate percentage (e.g. 18.0).")
+    taxable_amt: Decimal = Field(default=Decimal("0"), description="qty × rate.")
+    cgst_amt: Decimal = Field(default=Decimal("0"), description="CGST component.")
+    sgst_amt: Decimal = Field(default=Decimal("0"), description="SGST component.")
+    igst_amt: Decimal = Field(default=Decimal("0"), description="IGST component (inter-state).")
+    total_amt: Decimal = Field(default=Decimal("0"), description="Total including GST.")
 
-    __tablename__ = "invoice_items"
-
-    invoice_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-
-    product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
-    
-    description: Mapped[str] = mapped_column(String(200), nullable=False)
-    hsn: Mapped[str] = mapped_column(String(20), nullable=False)
-    qty: Mapped[int] = mapped_column(Integer, nullable=False)
-    unit: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    rate: Mapped[float] = mapped_column(Float, nullable=False)
-    gst_rate: Mapped[float] = mapped_column(Float, nullable=False)
-
-    invoice: Mapped["Invoice"] = relationship("Invoice", back_populates="items")
-
-    def __repr__(self) -> str:
-        return f"<InvoiceItem id={self.id} invoice_id={self.invoice_id}>"
+    def to_mongo(self) -> dict:
+        data = self.model_dump(by_alias=False)
+        return convert_to_bson_types(data)
 
 
-class InvoiceSequence(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """
-    Tracks sequential invoice numbers per prefix and year.
+class InvoiceDoc(BaseMongoModel):
+    """MongoDB document model for the 'invoices' collection."""
 
-    Table: invoice_sequence
-    """
+    invoice_no: str = Field(..., description="Atomic sequential number e.g. INV_FY2026_27-00001.")
+    invoice_date: datetime = Field(..., description="Billing date (UTC midnight).")
+    status: str = Field(default="Paid", description="Paid | Credit | Cancelled.")
 
-    __tablename__ = "invoice_sequence"
+    customer_id: Optional[str] = Field(default=None)
+    customer_name: str = Field(..., description="Customer name at billing time.")
+    customer_phone: Optional[str] = Field(default=None)
+    customer_address: Optional[str] = Field(default=None)
+    customer_gstin: Optional[str] = Field(default=None)
+    customer_state: Optional[str] = Field(default=None)
+    customer_state_code: Optional[str] = Field(default=None)
 
-    prefix: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
-    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
-    last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    subtotal: Decimal = Field(default=Decimal("0"))
+    cgst: Decimal = Field(default=Decimal("0"))
+    sgst: Decimal = Field(default=Decimal("0"))
+    igst: Decimal = Field(default=Decimal("0"))
+    total: Decimal = Field(default=Decimal("0"))
 
-    def __repr__(self) -> str:
-        return f"<InvoiceSequence prefix={self.prefix!r} year={self.year} last={self.last_number}>"
+    payment_method: Optional[str] = Field(default=None)
+    items: list[InvoiceItemDoc] = Field(default_factory=list)
+
+    def to_mongo(self) -> dict:
+        data = super().to_mongo()
+        data["items"] = [item.to_mongo() for item in self.items]
+        return data
+
+    @classmethod
+    def from_mongo(cls, data: dict | None) -> "InvoiceDoc | None":
+        if not data:
+            return None
+        doc = dict(data)
+        if "_id" in doc:
+            doc["id"] = str(doc.pop("_id"))
+        doc = convert_from_bson_types(doc)
+        raw_items = doc.pop("items", [])
+        invoice = cls.model_validate(doc)
+        invoice.items = [
+            InvoiceItemDoc.model_validate(convert_from_bson_types(i))
+            for i in raw_items
+        ]
+        return invoice
+
+
+class InventoryLogDoc(BaseMongoModel):
+    """MongoDB document model for the 'inventory_logs' collection."""
+
+    product_id: str = Field(..., description="Product _id.")
+    invoice_id: Optional[str] = Field(default=None, description="Invoice _id if triggered by billing.")
+    change_type: str = Field(..., description="INVOICE_CREATED | INVOICE_CANCELLED | MANUAL_ADJUSTMENT.")
+    qty_before: int = Field(..., description="Stock before this change.")
+    qty_change: int = Field(..., description="Delta (negative = reduction, positive = addition).")
+    qty_after: int = Field(..., description="Stock after this change.")
+    note: Optional[str] = Field(default=None, description="Human-readable context.")
+
+
+Invoice = InvoiceDoc
+InvoiceItem = InvoiceItemDoc

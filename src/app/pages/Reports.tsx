@@ -6,7 +6,7 @@ import {
   FileSpreadsheet, CheckSquare, Square, Calendar, Eye,
 } from "lucide-react";
 import { toast } from "sonner";
-import { fetchApi } from "../../lib/api";
+import { fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -244,11 +244,11 @@ function SalesReport({ invoices }: { invoices: any[] }) {
             {paged.length === 0 ? (
               <tr><td colSpan={8}><EmptyState onClear={reset} /></td></tr>
             ) : paged.map((inv, i) => {
-              const gst = (inv.totalCGST || 0) + (inv.totalSGST || 0);
+              const gst = (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0);
               return (
-                <tr key={inv.id} className={`border-b border-slate-100 hover:bg-blue-50/30 transition-colors ${selectedIds.has(inv.id) ? "bg-blue-50" : i % 2 === 0 ? "bg-white" : "bg-slate-50/40"}`}>
+                <tr key={inv.invoiceNo || inv.id} className={`border-b border-slate-100 hover:bg-blue-50/30 transition-colors ${selectedIds.has(inv.id) ? "bg-blue-50" : i % 2 === 0 ? "bg-white" : "bg-slate-50/40"}`}>
                   <td className="px-3 py-2.5"><TableCheckbox checked={selectedIds.has(inv.id)} onChange={() => toggleOne(inv.id)} /></td>
-                  <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{inv.id}</td>
+                  <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{inv.invoiceNo || inv.id}</td>
                   <td className="px-3 py-2.5 text-slate-600">{fmtDate(inv.date || inv.createdAt || "")}</td>
                   <td className="px-3 py-2.5 text-slate-700">{inv.customer?.name || "Walk-In"}</td>
                   <td className="px-3 py-2.5 text-right text-slate-600">{(inv.items || []).length}</td>
@@ -276,7 +276,7 @@ function SalesReport({ invoices }: { invoices: any[] }) {
       <Pagination page={page} total={filtered.length} onChange={setPage} />
       <ExportBar
         label={`${filtered.length} records · ${selectedIds.size > 0 ? `${selectedIds.size} selected` : "all"}`}
-        onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice No": inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0), "Grand Total": inv.grandTotal || inv.total || 0 })), "sales-report.csv")}
+        onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice No": inv.invoiceNo || inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0), "Grand Total": inv.grandTotal || inv.total || 0 })), "sales-report.csv")}
         onPrint={() => { toast.info("Print triggered"); window.print(); }}
       />
     </div>
@@ -319,7 +319,7 @@ function CustomerReport({ invoices, customers }: { invoices: any[]; customers: a
             <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200">
               <tr>
                 <th className="w-8 px-3 py-2.5"><TableCheckbox checked={paged.length > 0 && paged.every(r => selectedIds.has(r.id))} onChange={toggleAll} /></th>
-                {[{ key: "name", label: "Customer Name" }, { key: "phone", label: "Phone" }, { key: "invoiceCount", label: "Invoices", align: "right" as const }, { key: "totalPurchase", label: "Total Purchase", align: "right" as const }, { key: "lastDate", label: "Last Purchase" }].map(c => <SortableHeader key={c.key} col={c} sortCfg={sortCfg} onSort={onSort} />)}
+                {[{ key: "name", label: "Customer Name" }, { key: "phone", label: "Phone" }, { key: "invoiceCount", label: "Items", align: "right" as const }, { key: "totalPurchase", label: "Total Purchase", align: "right" as const }, { key: "lastDate", label: "Last Purchase" }].map(c => <SortableHeader key={c.key} col={c} sortCfg={sortCfg} onSort={onSort} />)}
                 <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600 uppercase tracking-wide">Details</th>
               </tr>
             </thead>
@@ -383,9 +383,9 @@ function CustomerReport({ invoices, customers }: { invoices: any[]; customers: a
               <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-2">Purchase History</p>
               <div className="space-y-1.5">
                 {selected.custInvoices.slice(0, 8).map((inv: any) => (
-                  <div key={inv.id} className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0">
+                  <div key={inv.invoiceNo || inv.id} className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0">
                     <div>
-                      <p className="text-xs font-semibold text-slate-800 font-mono">{inv.id}</p>
+                      <p className="text-xs font-semibold text-slate-800 font-mono">{inv.invoiceNo || inv.id}</p>
                       <p className="text-[10px] text-slate-400">{fmtDate(inv.date || "")}</p>
                     </div>
                     <p className="text-xs font-bold text-slate-800 tabular-nums">{fmt(inv.grandTotal || inv.total || 0)}</p>
@@ -412,7 +412,7 @@ function ProductReport({ invoices, products }: { invoices: any[]; products: any[
       (inv.items || []).forEach((item: any) => {
         const key = item.productId || item.description;
         if (!map[key]) map[key] = { name: item.description, hsn: item.hsn || "", qtySold: 0, revenue: 0, gst: 0, lastDate: "" };
-        const taxable = (item.qty || 0) * (item.rate || 0);
+        const taxable = item.taxable_amt ?? (item.qty || 0) * (item.rate || 0);
         const gstAmt = taxable * ((item.gstRate || 0) / 100);
         map[key].qtySold += item.qty || 0;
         map[key].revenue += taxable + gstAmt;
@@ -528,12 +528,12 @@ function InvoiceReport({ invoices }: { invoices: any[] }) {
             {paged.length === 0 ? (
               <tr><td colSpan={9}><EmptyState onClear={reset} /></td></tr>
             ) : paged.map((inv, i) => {
-              const gst = (inv.totalCGST || 0) + (inv.totalSGST || 0);
+              const gst = (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0);
               const statusColor = inv.status === "Paid" ? "bg-emerald-100 text-emerald-700" : inv.status === "Draft" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
               return (
-                <tr key={inv.id} className={`border-b border-slate-100 hover:bg-blue-50/30 transition-colors ${selectedIds.has(inv.id) ? "bg-blue-50" : i % 2 === 0 ? "bg-white" : "bg-slate-50/40"}`}>
+                <tr key={inv.invoiceNo || inv.id} className={`border-b border-slate-100 hover:bg-blue-50/30 transition-colors ${selectedIds.has(inv.id) ? "bg-blue-50" : i % 2 === 0 ? "bg-white" : "bg-slate-50/40"}`}>
                   <td className="px-3 py-2.5"><TableCheckbox checked={selectedIds.has(inv.id)} onChange={() => toggleOne(inv.id)} /></td>
-                  <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{inv.id}</td>
+                  <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{inv.invoiceNo || inv.id}</td>
                   <td className="px-3 py-2.5 text-slate-600">{fmtDate(inv.date || inv.createdAt || "")}</td>
                   <td className="px-3 py-2.5 text-slate-700">{inv.customer?.name || "Walk-In"}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{fmt(inv.totalTaxable || 0)}</td>
@@ -541,7 +541,7 @@ function InvoiceReport({ invoices }: { invoices: any[] }) {
                   <td className="px-3 py-2.5 text-right tabular-nums font-bold text-slate-900">{fmt(inv.grandTotal || inv.total || 0)}</td>
                   <td className="px-3 py-2.5"><span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusColor}`}>{inv.status || "—"}</span></td>
                   <td className="px-3 py-2.5">
-                    <button onClick={() => toast.info(`Printing ${inv.id}`)} className="text-blue-600 hover:text-blue-800"><Printer className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => toast.info(`Printing ${inv.invoiceNo || inv.id}`)} className="text-blue-600 hover:text-blue-800"><Printer className="w-3.5 h-3.5" /></button>
                   </td>
                 </tr>
               );
@@ -562,7 +562,7 @@ function InvoiceReport({ invoices }: { invoices: any[] }) {
       <Pagination page={page} total={filtered.length} onChange={setPage} />
       <ExportBar
         label={`${totals.count} invoices · ${fmt(totals.revenue)} total`}
-        onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice #": inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0), "Total": inv.grandTotal || inv.total || 0, "Status": inv.status || "" })), "invoice-report.csv")}
+        onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice #": inv.invoiceNo || inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0), "Total": inv.grandTotal || inv.total || 0, "Status": inv.status || "" })), "invoice-report.csv")}
         onPrint={() => { toast.info("Print triggered"); window.print(); }}
       />
     </div>
@@ -573,20 +573,21 @@ function GSTReport({ invoices }: { invoices: any[] }) {
   const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [rateQ, setRateQ] = useState("");
 
   const { byRate, summary } = useMemo(() => {
-    const rateMap: Record<number, { rate: number; taxable: number; cgst: number; sgst: number; count: number }> = {};
+    const rateMap: Record<number, { rate: number; taxable: number; cgst: number; sgst: number; igst: number; count: number }> = {};
     const sum = { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
     invoices.filter(inv => inRange(inv.date || inv.createdAt || "", from, to)).forEach(inv => {
       (inv.items || []).forEach((item: any) => {
         const rate = item.gstRate ?? 18;
         if (rateQ && String(rate) !== rateQ) return;
-        if (!rateMap[rate]) rateMap[rate] = { rate, taxable: 0, cgst: 0, sgst: 0, count: 0 };
-        const taxable = (item.qty || 0) * (item.rate || 0);
+        if (!rateMap[rate]) rateMap[rate] = { rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, count: 0 };
+        const taxable = item.taxable_amt ?? (item.qty || 0) * (item.rate || 0);
         const gstAmt = taxable * (rate / 100);
         rateMap[rate].taxable += taxable;
-        rateMap[rate].cgst += gstAmt / 2;
-        rateMap[rate].sgst += gstAmt / 2;
+        rateMap[rate].cgst += item.cgst_amt || 0;
+        rateMap[rate].sgst += item.sgst_amt || 0;
+        rateMap[rate].igst += item.igst_amt || 0;
         rateMap[rate].count += 1;
-        sum.taxable += taxable; sum.cgst += gstAmt / 2; sum.sgst += gstAmt / 2;
+        sum.taxable += taxable; sum.cgst += item.cgst_amt || 0; sum.sgst += item.sgst_amt || 0; sum.igst += item.igst_amt || 0;
       });
     });
     return { byRate: Object.values(rateMap).sort((a, b) => a.rate - b.rate), summary: sum };
@@ -613,8 +614,9 @@ function GSTReport({ invoices }: { invoices: any[] }) {
         {[
           { label: "Taxable Value", value: fmt(summary.taxable), color: "text-slate-800" },
           { label: "CGST Collected", value: fmt(summary.cgst), color: "text-blue-700" },
+          { label: "IGST Collected", value: fmt(summary.igst), color: "text-indigo-700" },
           { label: "SGST Collected", value: fmt(summary.sgst), color: "text-indigo-700" },
-          { label: "Total GST", value: fmt(summary.cgst + summary.sgst), color: "text-purple-700" },
+          { label: "Total GST", value: fmt(summary.cgst + summary.sgst + summary.igst), color: "text-purple-700" },
         ].map(s => (
           <div key={s.label} className="bg-white rounded-xl border border-slate-200 px-4 py-3">
             <p className="text-xs text-slate-500 mb-1">{s.label}</p>
@@ -628,7 +630,7 @@ function GSTReport({ invoices }: { invoices: any[] }) {
         <table className="w-full text-xs border-collapse">
           <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200">
             <tr>
-              {[{ label: "GST Rate" }, { label: "Taxable Amount", align: "right" }, { label: "CGST", align: "right" }, { label: "SGST", align: "right" }, { label: "Total GST", align: "right" }, { label: "Invoices", align: "right" }].map(h => (
+              {[{ label: "GST Rate" }, { label: "Taxable Amount", align: "right" }, { label: "CGST", align: "right" }, { label: "SGST", align: "right" }, { label: "Total GST", align: "right" }, { label: "Items", align: "right" }].map(h => (
                 <th key={h.label} className={`px-4 py-2.5 text-xs font-semibold text-slate-600 uppercase tracking-wide ${h.align === "right" ? "text-right" : "text-left"}`}>{h.label}</th>
               ))}
             </tr>
@@ -642,7 +644,7 @@ function GSTReport({ invoices }: { invoices: any[] }) {
                 <td className="px-4 py-3 text-right tabular-nums">{fmt(r.taxable)}</td>
                 <td className="px-4 py-3 text-right tabular-nums text-blue-700">{fmt(r.cgst)}</td>
                 <td className="px-4 py-3 text-right tabular-nums text-indigo-700">{fmt(r.sgst)}</td>
-                <td className="px-4 py-3 text-right tabular-nums font-bold text-purple-700">{fmt(r.cgst + r.sgst)}</td>
+                <td className="px-4 py-3 text-right tabular-nums font-bold text-purple-700">{fmt(r.cgst + r.sgst + r.igst)}</td>
                 <td className="px-4 py-3 text-right text-slate-500">{r.count}</td>
               </tr>
             ))}
@@ -654,7 +656,7 @@ function GSTReport({ invoices }: { invoices: any[] }) {
                 <td className="px-4 py-2.5 text-right tabular-nums font-bold">{fmt(summary.taxable)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums font-bold text-blue-700">{fmt(summary.cgst)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums font-bold text-indigo-700">{fmt(summary.sgst)}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums font-bold text-purple-700">{fmt(summary.cgst + summary.sgst)}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums font-bold text-purple-700">{fmt(summary.cgst + summary.sgst + summary.igst)}</td>
                 <td className="px-4 py-2.5 text-right text-slate-600 font-bold">{byRate.reduce((s, r) => s + r.count, 0)}</td>
               </tr>
             </tfoot>
@@ -663,7 +665,7 @@ function GSTReport({ invoices }: { invoices: any[] }) {
       </div>
       <ExportBar
         label="GST Report"
-        onCSV={() => downloadCSV(byRate.map(r => ({ "GST Rate": `${r.rate}%`, "Taxable": r.taxable, "CGST": r.cgst, "SGST": r.sgst, "Total GST": r.cgst + r.sgst, "Items": r.count })), "gst-report.csv")}
+        onCSV={() => downloadCSV(byRate.map(r => ({ "GST Rate": `${r.rate}%`, "Taxable": r.taxable, "CGST": r.cgst, "SGST": r.sgst, "IGST": r.igst, "Total GST": r.cgst + r.sgst + r.igst, "Items": r.count })), "gst-report.csv")}
         onPrint={() => { toast.info("Print triggered"); window.print(); }}
       />
     </div>
@@ -674,9 +676,9 @@ function ExportCenter({ invoices, customers, products }: { invoices: any[]; cust
   const EXPORTS = [
     { label: "Customer Database", desc: `${customers.length} records`, icon: Users, color: "text-blue-600 bg-blue-50", data: () => customers.map(c => ({ Name: c.name, Phone: c.phone, GSTIN: c.gstin, State: c.state, Address: c.address })), file: "customers.csv" },
     { label: "Product Database", desc: `${products.length} records`, icon: Package, color: "text-amber-600 bg-amber-50", data: () => products.map(p => ({ Name: p.name, HSN: p.hsn, Price: p.price, Stock: p.stock, Unit: p.unit, "GST Rate": p.gstRate })), file: "products.csv" },
-    { label: "Invoice Database", desc: `${invoices.length} records`, icon: FileText, color: "text-emerald-600 bg-emerald-50", data: () => invoices.map(inv => ({ "Invoice #": inv.id, Date: fmtDate(inv.date || ""), Customer: inv.customer?.name || "Walk-In", Total: inv.grandTotal || inv.total || 0, Status: inv.status || "" })), file: "invoices.csv" },
-    { label: "Sales Report", desc: "All invoice revenue data", icon: TrendingUp, color: "text-indigo-600 bg-indigo-50", data: () => invoices.map(inv => ({ "Invoice #": inv.id, Date: fmtDate(inv.date || ""), Customer: inv.customer?.name || "Walk-In", Taxable: inv.totalTaxable || 0, GST: (inv.totalCGST || 0) + (inv.totalSGST || 0), Total: inv.grandTotal || inv.total || 0 })), file: "sales-report.csv" },
-    { label: "GST Report", desc: "CGST, SGST breakdown", icon: Receipt, color: "text-purple-600 bg-purple-50", data: () => { const m: any = {}; invoices.forEach(inv => (inv.items || []).forEach((it: any) => { const r = it.gstRate ?? 18; if (!m[r]) m[r] = { Rate: `${r}%`, Taxable: 0, CGST: 0, SGST: 0 }; const t = (it.qty || 0) * (it.rate || 0); m[r].Taxable += t; m[r].CGST += t * r / 200; m[r].SGST += t * r / 200; })); return Object.values(m); }, file: "gst-report.csv" },
+    { label: "Invoice Database", desc: `${invoices.length} records`, icon: FileText, color: "text-emerald-600 bg-emerald-50", data: () => invoices.map(inv => ({ "Invoice #": inv.invoiceNo || inv.id, Date: fmtDate(inv.date || ""), Customer: inv.customer?.name || "Walk-In", Total: inv.grandTotal || inv.total || 0, Status: inv.status || "" })), file: "invoices.csv" },
+    { label: "Sales Report", desc: "All invoice revenue data", icon: TrendingUp, color: "text-indigo-600 bg-indigo-50", data: () => invoices.map(inv => ({ "Invoice #": inv.invoiceNo || inv.id, Date: fmtDate(inv.date || ""), Customer: inv.customer?.name || "Walk-In", Taxable: inv.totalTaxable || 0, GST: (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0), Total: inv.grandTotal || inv.total || 0 })), file: "sales-report.csv" },
+    { label: "GST Report", desc: "CGST, SGST breakdown", icon: Receipt, color: "text-purple-600 bg-purple-50", data: () => { const m: any = {}; invoices.forEach(inv => (inv.items || []).forEach((it: any) => { const r = it.gstRate ?? 18; if (!m[r]) m[r] = { Rate: `${r}%`, Taxable: 0, CGST: 0, SGST: 0, IGST: 0 }; const t = (it.qty || 0) * (it.rate || 0); m[r].Taxable += t; m[r].CGST += it.cgst_amt || 0; m[r].SGST += it.sgst_amt || 0; m[r].IGST += it.igst_amt || 0; })); return Object.values(m); }, file: "gst-report.csv" },
     { label: "Configuration Backup", desc: "Settings and preferences", icon: Download, color: "text-slate-600 bg-slate-50", data: () => { try { const s = localStorage.getItem("shopmanager_settings") || "{}"; return [JSON.parse(s)]; } catch { return [{}]; } }, file: "settings-backup.csv" },
   ];
 
@@ -727,24 +729,20 @@ export function Reports() {
 
   const load = async () => {
     try {
-      const [invoicePage, customerPage, productPage] = await Promise.all([fetchApi("/invoices?per_page=100"), fetchApi("/customers?per_page=100"), fetchApi("/products?per_page=100")]);
-      setInvoices((invoicePage.items || []).map((invoice: any) => ({ ...invoice, invoiceNo: invoice.invoice_no, date: invoice.invoice_date, customerName: invoice.customer_name, customer: { name: invoice.customer_name }, totalTaxable: invoice.subtotal, totalCGST: invoice.cgst, totalSGST: invoice.sgst, grandTotal: invoice.total, createdAt: invoice.created_at })));
-      setCustomers((customerPage.items || []).map((customer: any) => ({ ...customer, stateCode: customer.state_code })));
-      setProducts((productPage.items || []).map((product: any) => ({ ...product, gstRate: product.gst_rate })));
+      const [invoicePage, customerPage, productPage] = await Promise.all([allInvoices(), fetchApi("/customers?per_page=100"), fetchApi("/products?per_page=100")]);
+      setInvoices(listItems(invoicePage).filter((i: any) => i.status !== "Cancelled").map((invoice: any) => ({ ...invoice, invoiceNo: invoice.invoice_no, date: invoice.invoice_date, customerName: invoice.customer_name, customer: { id: invoice.customer_id, name: invoice.customer_name, gstin: invoice.customer_gstin, state: invoice.customer_state }, items: invoice.items.map((i: any) => ({...i, gstRate: i.gst_rate})), totalTaxable: invoice.subtotal, totalCGST: invoice.cgst, totalSGST: invoice.sgst, grandTotal: invoice.total, createdAt: invoice.created_at })));
+      setCustomers(listItems(customerPage).map((customer: any) => ({ ...customer, stateCode: customer.state_code })));
+      setProducts(listItems(productPage).map((product: any) => ({ ...product, gstRate: product.gst_rate })));
       setIsOffline(false);
-    } catch {
-      if (localStorage.getItem("shopmanager_migrated") !== "true") {
-        setInvoices(JSON.parse(localStorage.getItem("invoices") || "[]")); setCustomers(JSON.parse(localStorage.getItem("customers") || "[]")); setProducts(JSON.parse(localStorage.getItem("products") || "[]"));
-        setIsOffline(true);
-      }
-    }
+    } catch (error: any) { setIsOffline(true); toast.error(error.message || "Unable to load reports"); }
   };
 
   useEffect(() => { load(); }, []);
 
   const stats = useMemo(() => {
-    const totalSales = invoices.reduce((s, i) => s + (i.grandTotal || i.total || 0), 0);
-    const totalGST = invoices.reduce((s, i) => s + (i.totalCGST || 0) + (i.totalSGST || 0), 0);
+    const paid = invoices.filter(i => i.status === "Paid");
+    const totalSales = paid.reduce((s, i) => s + (i.grandTotal || i.total || 0), 0);
+    const totalGST = paid.reduce((s, i) => s + (i.totalCGST || 0) + (i.totalSGST || 0) + (i.igst || 0), 0);
     return [
       { label: "Total Sales", value: fmt(totalSales), sub: `${invoices.length} invoices` },
       { label: "Total Invoices", value: invoices.length.toString(), sub: "all time" },

@@ -24,7 +24,7 @@ export function NewCustomerModal({ isOpen, onClose, onCreated }: NewCustomerModa
 
   const handleSave = async () => {
     if (!form.name.trim()) { toast.error("Customer name is required"); return; }
-    if (!form.phone.trim()) { toast.error("Phone number is required"); return; }
+    if (JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").customerDefaults?.requirePhone !== false && !form.phone.trim()) { toast.error("Phone number is required"); return; }
     setSaving(true);
 
     const customer: Customer = {
@@ -55,17 +55,7 @@ export function NewCustomerModal({ isOpen, onClose, onCreated }: NewCustomerModa
       setForm({ ...EMPTY });
       onClose();
     } catch (error: any) {
-      if (localStorage.getItem("shopmanager_migrated") === "true") {
-        toast.error(error.message || "Unable to create customer while offline");
-      } else {
-        const stored: Customer[] = JSON.parse(localStorage.getItem("customers") || "[]");
-        stored.push(customer);
-        localStorage.setItem("customers", JSON.stringify(stored));
-        toast.info("Offline Mode – Customer saved locally until migration");
-        onCreated(customer);
-        setForm({ ...EMPTY });
-        onClose();
-      }
+      toast.error(error.message || "Unable to save customer");
     } finally {
       setSaving(false);
     }

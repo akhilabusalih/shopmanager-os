@@ -138,11 +138,11 @@ class GSTService:
         @returns ItemGSTTotals: Computed amounts for this line item
         """
         # Step 1: Calculate taxable amount (value before GST)
-        taxable_amt = qty * rate
+        taxable_amt = Decimal(str(qty)) * Decimal(str(rate))
 
         # Step 2: Calculate total GST on this line item
         # Example: 1000 × (18/100) = 180
-        gst_amount = taxable_amt * (gst_rate / 100)
+        gst_amount = taxable_amt * Decimal(str(gst_rate)) / Decimal("100")
 
         # Step 3: Split GST equally between CGST and SGST
         # Example: 180 / 2 = 90 CGST + 90 SGST
@@ -157,7 +157,7 @@ class GSTService:
             taxable_amt=_round_inr(taxable_amt),
             cgst_amt=_round_inr(cgst_amt),
             sgst_amt=_round_inr(sgst_amt),
-            total_amt=_round_inr(total_amt),
+            total_amt=_round_inr(taxable_amt) + _round_inr(cgst_amt) + _round_inr(sgst_amt),
         )
 
     @staticmethod

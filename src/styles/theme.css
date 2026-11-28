@@ -179,3 +179,16 @@
     line-height: 1.5;
   }
 }
+
+@media print {
+  aside, nav, header, button { display: none !important; }
+  html, body, #root, main { height: auto !important; overflow: visible !important; }
+  * { overflow: visible !important; box-shadow: none !important; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+}
+/* Existing screens use slate utilities; map them to readable dark surfaces. */
+.dark .bg-white { background-color: #111827; color: #e5e7eb; }
+.dark .bg-slate-50, .dark .bg-slate-100 { background-color: #1f2937; }
+.dark .text-slate-900, .dark .text-slate-800, .dark .text-slate-700 { color: #e5e7eb; }
+.dark .border-slate-200 { border-color: #374151; }

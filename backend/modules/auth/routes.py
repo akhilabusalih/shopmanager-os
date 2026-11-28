@@ -1,34 +1,31 @@
 """
-ShopManager OS — Authentication Routes
+ShopManager OS — Authentication Routes (MongoDB)
 
 Purpose:
     Defines all FastAPI route handlers for the auth module.
-    Routes map HTTP endpoints to controller methods.
 
 Endpoints:
-    GET  /api/auth/setup-status    → Check if setup is needed (public)
-    POST /api/auth/setup           → Create initial operator (public, once only)
-    POST /api/auth/login           → Login and get JWT token (public)
-    POST /api/auth/logout          → Logout (protected)
-    GET  /api/auth/validate-session → Validate current session (protected)
-    POST /api/auth/change-password → Change password (protected)
+    GET  /api/auth/setup-status          → Check if setup is needed (public)
+    POST /api/auth/setup                 → Create initial operator + get recovery key (public, once)
+    POST /api/auth/login                 → Login and get JWT (public)
+    POST /api/auth/logout                → Logout current session (protected)
+    GET  /api/auth/validate-session      → Validate current JWT session (protected)
+    POST /api/auth/change-password       → Change password (protected; invalidates all sessions)
+    POST /api/auth/recovery/request      → Request a reset token via recovery key (public)
+    POST /api/auth/recovery/reset        → Reset password using a reset token (public)
 
-Dependencies:
-    - FastAPI
-    - backend.config.database (get_db)
-    - backend.modules.auth.controller (AuthController)
-    - backend.shared.middleware.auth_guard (get_current_user)
-
-Notes:
-    - Public routes do NOT use the auth_guard dependency.
-    - Protected routes use Depends(get_current_user) which verifies the JWT.
-    - The router is included in main.py with prefix="/api/auth".
+Security notes:
+    - Public routes do NOT use auth_guard.
+    - Protected routes use Depends(get_current_user) which also verifies token_version.
+    - /recovery/* endpoints are intentionally public (user is locked out).
+    - Recovery responses are generic to prevent user enumeration.
 """
 
-from typing import Annotated
+from __future__ import annotations
+
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config.database import get_db
 from backend.modules.auth.controller import AuthController
@@ -37,8 +34,11 @@ from backend.modules.auth.dto import (
     LoginRequest,
     LoginResponse,
     MessageResponse,
+    RecoveryRequestRequest,
+    RecoveryResetRequest,
     SessionValidationResponse,
     SetupRequest,
+    SetupResponse,
     SetupStatusResponse,
 )
 from backend.shared.middleware.auth_guard import AuthenticatedUser, get_current_user
@@ -50,6 +50,7 @@ router = APIRouter()
 # Public Routes (No authentication required)
 # =============================================================================
 
+
 @router.get(
     "/setup-status",
     response_model=SetupStatusResponse,
@@ -60,24 +61,25 @@ router = APIRouter()
         "This endpoint is public and does not require authentication."
     ),
 )
-async def get_setup_status(db: Annotated[AsyncSession, Depends(get_db)]):
+async def get_setup_status(db: Annotated[Any, Depends(get_db)]):
     controller = AuthController(db)
     return await controller.get_setup_status()
 
 
 @router.post(
     "/setup",
-    response_model=LoginResponse,
+    response_model=SetupResponse,
     status_code=201,
     summary="Create initial operator account",
     description=(
         "Creates the first operator account. Can only be called once — "
-        "when no users exist. Returns a login token (auto-login after setup)."
+        "when no users exist. Returns a JWT token (auto-login) and a "
+        "one-time recovery key. The recovery key is shown ONCE and cannot be retrieved again."
     ),
 )
 async def setup(
     request: SetupRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
 ):
     controller = AuthController(db)
     return await controller.setup(request)
@@ -90,20 +92,65 @@ async def setup(
     description=(
         "Authenticates the operator with username and password. "
         "Returns a JWT access token on success. "
-        "Include this token as 'Authorization: Bearer <token>' in future requests."
+        "Include this token as 'Authorization: Bearer <token>' in future requests. "
+        "Accounts are locked for 15 minutes after 5 consecutive failures."
     ),
 )
 async def login(
     request: LoginRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
 ):
     controller = AuthController(db)
     return await controller.login(request)
 
 
 # =============================================================================
-# Protected Routes (JWT token required)
+# Recovery Routes (Public — user is locked out when these are needed)
 # =============================================================================
+
+
+@router.post(
+    "/recovery/request",
+    response_model=MessageResponse,
+    summary="Request a password reset token",
+    description=(
+        "Initiates account recovery using the operator's username and their one-time "
+        "recovery key (SM-XXXX-XXXX-XXXX-XXXX format shown at setup). "
+        "If valid, returns a single-use reset token. "
+        "Rate limited to 5 requests per 15 minutes per username. "
+        "Responses are intentionally generic (no user enumeration)."
+    ),
+)
+async def request_recovery(
+    request: RecoveryRequestRequest,
+    db: Annotated[Any, Depends(get_db)],
+):
+    controller = AuthController(db)
+    return await controller.request_recovery(request)
+
+
+@router.post(
+    "/recovery/reset",
+    response_model=MessageResponse,
+    summary="Reset password using a recovery token",
+    description=(
+        "Consumes a single-use reset token (from /recovery/request) and sets a new password. "
+        "Tokens expire in 30 minutes and can only be used once. "
+        "Invalidates all existing login sessions."
+    ),
+)
+async def reset_password(
+    request: RecoveryResetRequest,
+    db: Annotated[Any, Depends(get_db)],
+):
+    controller = AuthController(db)
+    return await controller.reset_password(request)
+
+
+# =============================================================================
+# Protected Routes (JWT token required; token_version verified in auth_guard)
+# =============================================================================
+
 
 @router.get(
     "/validate-session",
@@ -111,11 +158,13 @@ async def login(
     summary="Validate current session",
     description=(
         "Checks if the current JWT token is valid and the user still exists. "
+        "Also verifies token_version freshness — sessions invalidated by password "
+        "changes or logout-all will return valid=false here. "
         "The frontend calls this on startup to decide if re-login is needed."
     ),
 )
 async def validate_session(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     controller = AuthController(db)
@@ -128,11 +177,13 @@ async def validate_session(
     summary="Logout current session",
     description=(
         "Logs out the current operator. "
-        "V1: Stateless JWT — the client should discard the token after this call."
+        "Stateless JWT: the client discards the token. "
+        "To invalidate ALL sessions (e.g., after a security event), "
+        "use POST /api/auth/change-password which increments token_version."
     ),
 )
 async def logout(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     controller = AuthController(db)
@@ -143,11 +194,15 @@ async def logout(
     "/change-password",
     response_model=MessageResponse,
     summary="Change operator password",
-    description="Changes the current operator's password. Requires the current password.",
+    description=(
+        "Changes the current operator's password. Requires the current password. "
+        "Invalidates ALL active sessions by incrementing token_version. "
+        "The frontend should redirect to login after this call."
+    ),
 )
 async def change_password(
     request: ChangePasswordRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[Any, Depends(get_db)],
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     controller = AuthController(db)

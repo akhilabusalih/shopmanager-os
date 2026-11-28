@@ -9,6 +9,7 @@ A4_DEFAULT_TEMPLATE = """
     <meta charset="UTF-8">
     <title>Tax Invoice</title>
     <style>
+        @media print { .invoice-box { border: 0; box-shadow: none; padding: 0; } thead { display: table-header-group; } tr { break-inside: avoid; } }
         body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; margin: 0; padding: 20px; color: #333; }
         .invoice-box { max-width: 800px; margin: auto; padding: 30px; border: 1px solid #eee; box-shadow: 0 0 10px rgba(0, 0, 0, .15); }
         .header { display: flex; justify-content: space-between; border-bottom: 2px solid #333; padding-bottom: 20px; margin-bottom: 20px; }
@@ -29,10 +30,11 @@ A4_DEFAULT_TEMPLATE = """
     <div class="invoice-box">
         <div class="header">
             <div class="company-info">
-                <h1>{{ settings.shop_name | default('Shop Name') }}</h1>
-                <p>{{ settings.shop_address | default('') }}<br>
-                GSTIN: {{ settings.shop_gstin | default('') }}<br>
-                Phone: {{ settings.shop_phone | default('') }}</p>
+                {% if settings.branding.logoUrl %}<img src="{{ settings.branding.logoUrl }}" style="max-width:100px;max-height:80px" alt="Shop logo">{% endif %}
+                <h1>{{ settings.shop.businessName | default('Shop Name') }}</h1>
+                <p>{{ settings.shop.address | default('') }}<br>
+                GSTIN: {{ settings.gst.gstin | default('') }}<br>
+                Phone: {{ settings.shop.phone | default('') }}</p>
             </div>
             <div class="invoice-details">
                 <h2>TAX INVOICE</h2>
@@ -88,7 +90,12 @@ A4_DEFAULT_TEMPLATE = """
 
         <div class="footer">
             <p>Thank you for your business!</p>
-            <p>Subject to {{ settings.shop_city | default('local') }} jurisdiction.</p>
+            <p style="white-space:pre-line">{{ settings.invoice.terms }}</p>
+            <p>{{ settings.invoice.bankName }} {{ settings.invoice.accountNumber }} {{ settings.invoice.ifsc }}</p><p>{{ settings.invoice.upiId }}</p>
+            {% if settings.branding.signatureUrl %}<img src="{{ settings.branding.signatureUrl }}" style="max-width:120px" alt="Signature">{% endif %}
+            {% if settings.branding.stampUrl %}<img src="{{ settings.branding.stampUrl }}" style="max-width:100px" alt="Stamp">{% endif %}
+            <p>{{ settings.invoice.signatureText }}</p>
+            <p>Subject to {{ settings.shop.city | default('local') }} jurisdiction.</p>
         </div>
     </div>
 </body>
@@ -102,6 +109,7 @@ THERMAL_DEFAULT_TEMPLATE = """
     <meta charset="UTF-8">
     <title>Receipt</title>
     <style>
+        @media print { .invoice-box { border: 0; box-shadow: none; padding: 0; } thead { display: table-header-group; } tr { break-inside: avoid; } }
         body { font-family: monospace; font-size: 12px; margin: 0; padding: 10px; width: 80mm; }
         .center { text-align: center; }
         .header h2 { margin: 0 0 5px 0; font-size: 16px; }
@@ -116,10 +124,10 @@ THERMAL_DEFAULT_TEMPLATE = """
 </head>
 <body>
     <div class="header center">
-        <h2>{{ settings.shop_name | default('Shop Name') }}</h2>
-        <div>{{ settings.shop_address | default('') }}</div>
-        <div>GSTIN: {{ settings.shop_gstin | default('') }}</div>
-        <div>Ph: {{ settings.shop_phone | default('') }}</div>
+        <h2>{{ settings.shop.businessName | default('Shop Name') }}</h2>
+        <div>{{ settings.shop.address | default('') }}</div>
+        <div>GSTIN: {{ settings.gst.gstin | default('') }}</div>
+        <div>Ph: {{ settings.shop.phone | default('') }}</div>
     </div>
     
     <div class="divider"></div>
@@ -157,6 +165,7 @@ THERMAL_DEFAULT_TEMPLATE = """
         <p><span>Subtotal:</span> <span>{{ "%.2f"|format(invoice.subtotal) }}</span></p>
         <p><span>CGST:</span> <span>{{ "%.2f"|format(invoice.cgst) }}</span></p>
         <p><span>SGST:</span> <span>{{ "%.2f"|format(invoice.sgst) }}</span></p>
+        {% if invoice.igst %}<p><span>IGST:</span><span>{{ "%.2f"|format(invoice.igst) }}</span></p>{% endif %}
         <p class="grand-total"><span>Total:</span> <span>₹{{ "%.2f"|format(invoice.total) }}</span></p>
     </div>
     

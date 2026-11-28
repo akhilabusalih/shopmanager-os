@@ -13,18 +13,8 @@ export function LockScreen() {
   const [username, setUsername] = useState("admin");
 
   useEffect(() => {
-    // We could fetch user details from /api/auth/validate-session
-    // but for now we just allow unlock via login API
-    fetchApi("/auth/validate-session").then(res => {
-      if (res && res.user) {
-        setUsername(res.user.username);
-      }
-    }).catch(() => {
-      // If token invalid, force full login
-      localStorage.removeItem("shopmanager_token");
-      navigate("/login");
-    });
-  }, [navigate]);
+    setUsername(sessionStorage.getItem("shopmanager_username") || "admin");
+  }, []);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,6 +33,7 @@ export function LockScreen() {
       
       // Update token in case it was refreshed
       localStorage.setItem("shopmanager_token", loginRes.access_token);
+      sessionStorage.removeItem("shopmanager_locked");
       navigate("/");
     } catch (err) {
       setErrorMsg("Incorrect password. Please try again.");

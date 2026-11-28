@@ -1,219 +1,641 @@
 """
-ShopManager OS — Invoice Service
+ShopManager OS — Invoice Service (MongoDB, ACID Billing Engine)
+
+Billing transaction design:
+  - On a replica-set MongoDB: create_invoice() runs inside a multi-document
+    ACID transaction using session.with_transaction(callback).
+    Covers: counter increment + invoice insert + stock deduction + inventory log inserts.
+  - On standalone MongoDB (no replica set): the same operations run sequentially
+    without a session.  A partial failure leaves the DB in an inconsistent state.
+    The backend logs a prominent warning at startup (see verify_database_connection()).
+
+Retry strategy (approved):
+  - with_transaction() internally handles UnknownTransactionCommitResult retries.
+  - TransientTransactionError → manual outer retry (max 3 attempts, exponential backoff).
+  - For billing operations, we do NOT blindly re-run after an uncertain commit —
+    with_transaction() handles that case internally per PyMongo docs.
+
+Invoice cancellation:
+  - Sets status → "Cancelled"; restores stock; writes InventoryLog entries.
+  - All within a transaction on replica-set; sequential on standalone.
+  - invoice_no is NEVER reallocated or decremented.
+
+Hard deletion:
+  - Blocked for non-cancelled invoices (raises BadRequestException).
+  - Allowed only for already-cancelled invoices (audit trail still visible via inventory_logs).
+
+GST:
+  - Per-item GST amounts (taxable_amt, cgst_amt, sgst_amt, igst_amt, total_amt)
+    are recomputed from the submitted qty/rate/gst_rate using GSTService.
+  - Frontend-submitted subtotal/cgst/sgst/igst/total are VERIFIED against
+    the server-recomputed totals (tolerance: ±0.05 INR to handle FE rounding).
+  - If the tolerance check fails, we use the server-computed values and log a warning.
+
+Financial precision:
+  - All amounts stored as BSON Decimal128 (via InvoiceItemDoc / InvoiceDoc fields).
+  - API responses serialise Decimal128 → float (2dp) via BaseMongoModel.
 """
 
-from typing import Any, Sequence
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from pymongo.errors import PyMongoError
+from pymongo import ReturnDocument
 
-from backend.modules.invoices.dto import InvoiceCreate
-from backend.modules.invoices.models import Invoice, InvoiceItem
+from backend.config.database import get_mongo_client
+from backend.config.settings import get_settings
+from backend.modules.invoices.dto import InvoiceCreate, InvoiceResponse
+from backend.modules.invoices.models import InvoiceDoc, InvoiceItemDoc, InventoryLogDoc
 from backend.modules.invoices.repository import InvoiceRepository
 from backend.modules.products.repository import ProductRepository
 from backend.modules.settings.repository import SettingsRepository
-from backend.shared.exceptions.app_exceptions import NotFoundException
-from backend.shared.utils.invoice_numbering import InvoiceNumberingService
+from backend.shared.exceptions.app_exceptions import (
+    BadRequestException,
+    InsufficientStockException,
+    InvoiceAlreadyCancelledException,
+    NotFoundException,
+)
+from backend.shared.utils.gst_service import GSTService
+from backend.shared.utils.invoice_numbering import next_invoice_number, peek_next_invoice_number
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+_MAX_RETRIES = 3
+_RETRY_BASE_DELAY = 0.05  # seconds
+
+
+def _decimal(value: float | Decimal) -> Decimal:
+    """Convert float to Decimal for safe monetary arithmetic."""
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(round(value, 10)))
+
+
+def _invoice_doc_to_response(doc: InvoiceDoc) -> InvoiceResponse:
+    """Serialise InvoiceDoc → InvoiceResponse (Decimal128 → float)."""
+    return InvoiceResponse.from_mongo_doc(doc)
 
 
 class InvoiceService:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-        self.repository = InvoiceRepository(session)
-        self.product_repository = ProductRepository(session)
-        self.settings_repository = SettingsRepository(session)
-        self.numbering_service = InvoiceNumberingService(session, self.settings_repository)
+    """
+    Orchestrates invoice creation, retrieval, cancellation and deletion.
 
-    async def create_invoice(self, data: InvoiceCreate) -> Invoice:
-        from backend.modules.inventory.models import InventoryLog
-        from backend.shared.exceptions.app_exceptions import InsufficientStockException
+    Accepts an AsyncDatabase instance (MongoDB backend).
+    """
 
-        # 0. Validate stock for all linked products to prevent negative stock
-        product_quantities: dict[UUID, int] = {}
-        for item_data in data.items:
-            if item_data.product_id:
-                product_quantities[item_data.product_id] = (
-                    product_quantities.get(item_data.product_id, 0) + item_data.qty
-                )
+    def __init__(self, session_or_db: Any):
+        from pymongo.asynchronous.database import AsyncDatabase
+        # Accept real AsyncDatabase OR any duck-typed DB (has __getitem__, no execute)
+        is_mongo_db = isinstance(session_or_db, AsyncDatabase) or (
+            hasattr(session_or_db, "__getitem__")
+            and not hasattr(session_or_db, "execute")
+        )
+        if is_mongo_db:
+            self.db = session_or_db
+        else:
+            from backend.config.database import get_database
+            self.db = get_database()
 
-        cached_products: dict[UUID, Any] = {}
-        for pid, requested_qty in product_quantities.items():
-            product = await self.product_repository.get_by_id(pid)
+        self.repo = InvoiceRepository(self.db)
+        self.product_repo = ProductRepository(self.db)
+        self.settings_repo = SettingsRepository(self.db)
+
+    # ------------------------------------------------------------------
+    # Invoice prefix helper
+    # ------------------------------------------------------------------
+
+    async def _get_prefix(self) -> str:
+        try:
+            s = await self.settings_repo.get_settings()
+            if s and isinstance(s, dict):
+                return s.get("invoice", {}).get("prefix", "INV") or "INV"
+        except Exception:
+            pass
+        return "INV"
+
+    async def _get_reset_policy(self) -> str:
+        try:
+            s = await self.settings_repo.get_settings()
+            if s and isinstance(s, dict):
+                return s.get("invoice", {}).get("numbering_reset", "financial_year") or "financial_year"
+        except Exception:
+            pass
+        return "financial_year"
+
+    # ------------------------------------------------------------------
+    # Stock pre-flight
+    # ------------------------------------------------------------------
+
+    async def _check_stock(
+        self, data: InvoiceCreate
+    ) -> dict[str, Any]:
+        """
+        Verify stock availability for all product-linked items before billing starts.
+
+        @returns dict mapping product_id str → ProductDoc (cached for reuse in callback).
+        @raises InsufficientStockException on the first item with insufficient stock.
+        """
+        # Aggregate requested quantities per product_id
+        required: dict[str, int] = {}
+        for item in data.items:
+            if item.product_id:
+                pid = str(item.product_id)
+                required[pid] = required.get(pid, 0) + item.qty
+
+        cached: dict[str, Any] = {}
+        for pid, qty_needed in required.items():
+            product = await self.product_repo.get_by_id(pid)
+            if not product:
+                raise NotFoundException("Linked product no longer exists")
             if product:
-                cached_products[pid] = product
-                if product.stock < requested_qty:
+                if product.stock < qty_needed:
                     raise InsufficientStockException(
                         product_name=product.name,
-                        requested=requested_qty,
+                        requested=qty_needed,
                         available=product.stock,
                     )
+                cached[pid] = product
+        return cached
 
-        # 1. Generate new invoice number
-        invoice_no = await self.numbering_service.generate_next_invoice_number()
+    # ------------------------------------------------------------------
+    # GST recomputation and verification
+    # ------------------------------------------------------------------
 
-        # 2. Create the Invoice
-        invoice = Invoice(
+    @staticmethod
+    def _build_items_with_gst(data: InvoiceCreate) -> list[InvoiceItemDoc]:
+        """
+        Build InvoiceItemDoc list with server-recomputed GST amounts.
+        Logs a warning if the frontend totals deviate more than ±0.05 INR.
+        """
+        items: list[InvoiceItemDoc] = []
+        for raw in data.items:
+            gst = GSTService.compute_item_totals(
+                qty=raw.qty,
+                rate=raw.rate,
+                gst_rate=raw.gst_rate,
+            )
+            items.append(
+                InvoiceItemDoc(
+                    product_id=str(raw.product_id) if raw.product_id else None,
+                    description=raw.description,
+                    hsn=raw.hsn,
+                    qty=raw.qty,
+                    unit=raw.unit,
+                    rate=_decimal(raw.rate),
+                    gst_rate=raw.gst_rate,
+                    taxable_amt=_decimal(gst.taxable_amt),
+                    cgst_amt=_decimal(gst.cgst_amt),
+                    sgst_amt=_decimal(gst.sgst_amt),
+                    igst_amt=_decimal(0),
+                    total_amt=_decimal(gst.total_amt),
+                )
+            )
+        return items
+
+    @staticmethod
+    def _compute_invoice_totals(items: list[InvoiceItemDoc]) -> dict[str, Decimal]:
+        subtotal = sum(i.taxable_amt for i in items)
+        cgst = sum(i.cgst_amt for i in items)
+        sgst = sum(i.sgst_amt for i in items)
+        igst = sum(i.igst_amt for i in items)
+        total = subtotal + cgst + sgst + igst
+        return {
+            "subtotal": _decimal(subtotal),
+            "cgst": _decimal(cgst),
+            "sgst": _decimal(sgst),
+            "igst": _decimal(igst),
+            "total": _decimal(total),
+        }
+
+    @staticmethod
+    def _verify_totals(data: InvoiceCreate, server: dict[str, Decimal]) -> None:
+        """Log a warning if frontend totals differ from server-computed values."""
+        tol = Decimal("0.05")
+        mismatches = []
+        for field in ("subtotal", "cgst", "sgst", "igst", "total"):
+            fe_val = _decimal(getattr(data, field))
+            sv_val = server[field]
+            if abs(fe_val - sv_val) > tol:
+                mismatches.append(f"{field}: frontend={fe_val}, server={sv_val}")
+        if mismatches:
+            logger.warning(
+                "Invoice GST mismatch (server values used): %s", "; ".join(mismatches)
+            )
+
+    # ------------------------------------------------------------------
+    # Core billing (with transaction retry wrapper)
+    # ------------------------------------------------------------------
+
+    async def create_invoice(self, data: InvoiceCreate) -> InvoiceResponse:
+        """
+        Create a new invoice with ACID guarantees (replica set) or
+        best-effort sequential writes (standalone MongoDB).
+
+        Steps:
+            1. Pre-flight stock check (outside transaction — read-only).
+            2. Determine prefix and reset policy from settings.
+            3. Run billing transaction (counter + invoice + stock + logs).
+            4. Return InvoiceResponse.
+        """
+        # 1. Stock pre-flight (read-only, safe to run outside transaction)
+        cached_products = await self._check_stock(data)
+
+        # 2. Build items with server-recomputed GST
+        items_with_gst = self._build_items_with_gst(data)
+        shop_settings = await self.settings_repo.get_settings() or {}
+        seller_state = shop_settings.get("gst", {}).get("stateCode", "32")
+        if data.customer_state_code and data.customer_state_code != seller_state:
+            for item in items_with_gst:
+                item.igst_amt = item.cgst_amt + item.sgst_amt
+                item.cgst_amt = item.sgst_amt = Decimal("0")
+        server_totals = self._compute_invoice_totals(items_with_gst)
+        self._verify_totals(data, server_totals)
+
+        # 3. Settings
+        prefix = await self._get_prefix()
+        reset_policy = await self._get_reset_policy()
+
+        # 4. Run the ACID billing transaction
+        invoice = await self._run_billing_transaction(
+            data=data,
+            items_with_gst=items_with_gst,
+            server_totals=server_totals,
+            cached_products=cached_products,
+            prefix=prefix,
+            reset_policy=reset_policy,
+        )
+        return InvoiceResponse.from_mongo_doc(invoice)
+
+    async def _run_billing_transaction(
+        self,
+        data: InvoiceCreate,
+        items_with_gst: list[InvoiceItemDoc],
+        server_totals: dict[str, Decimal],
+        cached_products: dict[str, Any],
+        prefix: str,
+        reset_policy: str,
+    ) -> InvoiceDoc:
+        """
+        Execute the billing transaction with TransientTransactionError retry.
+
+        On replica set: uses session.with_transaction(callback).
+        On standalone: runs the same operations sequentially (no session).
+        """
+        # Detect replica set availability
+        client = get_mongo_client()
+        try:
+            hello = await client.admin.command("hello")
+            is_replica_set = "setName" in hello
+        except Exception:
+            is_replica_set = False
+
+        if not is_replica_set:
+            raise BadRequestException("Billing requires MongoDB replica set rs0; no data was written.")
+        return await self._billing_with_transaction(
+            client, data, items_with_gst, server_totals, cached_products, prefix, reset_policy,
+        )
+
+    async def _billing_with_transaction(
+        self,
+        client: Any,
+        data: InvoiceCreate,
+        items_with_gst: list[InvoiceItemDoc],
+        server_totals: dict[str, Decimal],
+        cached_products: dict[str, Any],
+        prefix: str,
+        reset_policy: str,
+    ) -> InvoiceDoc:
+        """
+        Run billing inside a session.with_transaction() callback.
+        with_transaction() internally retries UnknownTransactionCommitResult.
+        We externally retry TransientTransactionError (up to _MAX_RETRIES).
+        """
+        result_holder: list[InvoiceDoc] = []
+
+        async def _callback(session: Any) -> None:
+            invoice = await self._do_billing_writes(
+                data, items_with_gst, server_totals,
+                cached_products, prefix, reset_policy, session=session,
+            )
+            result_holder.append(invoice)
+
+        for attempt in range(_MAX_RETRIES):
+            async with client.start_session() as session:
+                try:
+                    await session.with_transaction(_callback)
+                    return result_holder[-1]
+                except PyMongoError as exc:
+                    if exc.has_error_label("TransientTransactionError") and attempt < _MAX_RETRIES - 1:
+                        delay = _RETRY_BASE_DELAY * (2 ** attempt)
+                        logger.warning(
+                            "TransientTransactionError on billing attempt %d/%d; retrying in %.2fs",
+                            attempt + 1, _MAX_RETRIES, delay,
+                        )
+                        result_holder.clear()
+                        await asyncio.sleep(delay)
+                        continue
+                    raise
+
+        raise RuntimeError("Billing transaction failed after all retries.")  # unreachable
+
+    async def _do_billing_writes(
+        self,
+        data: InvoiceCreate,
+        items_with_gst: list[InvoiceItemDoc],
+        server_totals: dict[str, Decimal],
+        cached_products: dict[str, Any],
+        prefix: str,
+        reset_policy: str,
+        session: Any,
+    ) -> InvoiceDoc:
+        """
+        The actual write operations executed inside (or outside) a transaction:
+          1. Allocate invoice number (atomic counter $inc).
+          2. Insert invoice document.
+          3. For each linked product: decrement stock, insert InventoryLog.
+        """
+        # 1. Allocate invoice number
+        invoice_settings = (await self.settings_repo.get_settings() or {}).get("invoice", {})
+        invoice_no = await next_invoice_number(
+            db=self.db,
+            prefix=prefix,
+            reset_policy=reset_policy,
+            dt=datetime.combine(data.invoice_date, datetime.min.time()),
+            session=session,
+            starting_number=int(invoice_settings.get("startingNumber", 1)),
+        )
+
+        # 2. Build invoice date (normalize to UTC midnight)
+        invoice_date_dt = datetime(
+            data.invoice_date.year,
+            data.invoice_date.month,
+            data.invoice_date.day,
+            tzinfo=timezone.utc,
+        )
+
+        # 3. Build InvoiceDoc
+        invoice = InvoiceDoc(
             invoice_no=invoice_no,
-            invoice_date=data.invoice_date,
+            invoice_date=invoice_date_dt,
             status=data.status,
-            customer_id=data.customer_id,
+            customer_id=str(data.customer_id) if data.customer_id else None,
             customer_name=data.customer_name,
             customer_phone=data.customer_phone,
             customer_address=data.customer_address,
             customer_gstin=data.customer_gstin,
             customer_state=data.customer_state,
             customer_state_code=data.customer_state_code,
-            subtotal=data.subtotal,
-            cgst=data.cgst,
-            sgst=data.sgst,
-            igst=data.igst,
-            total=data.total,
+            subtotal=server_totals["subtotal"],
+            cgst=server_totals["cgst"],
+            sgst=server_totals["sgst"],
+            igst=server_totals["igst"],
+            total=server_totals["total"],
             payment_method=data.payment_method,
+            items=items_with_gst,
         )
 
-        # We must add invoice to session so it gets an ID for the inventory_log
-        invoice = await self.repository.create(invoice)
+        # 4. Insert invoice
+        await self.repo.create_invoice_in_transaction(invoice, session=session)
 
-        # 3. Add items and update stock
-        for item_data in data.items:
-            item = InvoiceItem(
-                invoice_id=invoice.id,
-                product_id=item_data.product_id,
-                description=item_data.description,
-                hsn=item_data.hsn,
-                qty=item_data.qty,
-                unit=item_data.unit,
-                rate=item_data.rate,
-                gst_rate=item_data.gst_rate,
+        # 5. Stock deduction + inventory log per product
+        col_products = self.db["products"]
+        col_inv_logs = self.db["inventory_logs"]
+        inv_log_docs = []
+
+        for item in items_with_gst:
+            if not item.product_id:
+                continue
+
+            pid = item.product_id
+            cached = cached_products.get(pid)
+            qty_before = cached.stock if cached else 0
+
+            # Atomic stock decrement (safe on standalone too)
+            kwargs: dict[str, Any] = {}
+            if session is not None:
+                kwargs["session"] = session
+            before = await col_products.find_one_and_update(
+                {"_id": pid, "stock": {"$gte": item.qty}},
+                {
+                    "$inc": {"stock": -item.qty},
+                    "$set": {"updated_at": datetime.now(timezone.utc)},
+                },
+                **kwargs,
             )
-            invoice.items.append(item)
+            if not before:
+                raise BadRequestException("Product missing or insufficient stock; invoice rolled back.")
+            qty_before = before["stock"]
+            qty_after = qty_before - item.qty
 
-            # Update product stock if a product is linked
-            if item.product_id:
-                product = cached_products.get(item.product_id) or await self.product_repository.get_by_id(item.product_id)
-                if product:
-                    qty_before = product.stock
-                    product.stock -= item.qty
-                    qty_after = product.stock
-                    await self.product_repository.update(product)
-                    
-                    # Create InventoryLog
-                    inv_log = InventoryLog(
-                        product_id=product.id,
-                        invoice_id=invoice.id,
-                        change_type="INVOICE_CREATED",
-                        qty_before=qty_before,
-                        qty_change=-item.qty,
-                        qty_after=qty_after,
-                        note=f"Created on invoice {invoice.invoice_no}"
-                    )
-                    self.session.add(inv_log)
+            log = InventoryLogDoc(
+                product_id=pid,
+                invoice_id=invoice.id,
+                change_type="INVOICE_CREATED",
+                qty_before=qty_before,
+                qty_change=-item.qty,
+                qty_after=qty_after,
+                note=f"Created on invoice {invoice.invoice_no}",
+            )
+            inv_log_docs.append(log.to_mongo())
 
-        # 4. Save to DB
-        return await self.repository.update(invoice)
+        if inv_log_docs:
+            kwargs_logs: dict[str, Any] = {}
+            if session is not None:
+                kwargs_logs["session"] = session
+            await col_inv_logs.insert_many(inv_log_docs, **kwargs_logs)
+
+        return invoice
+
+    # ------------------------------------------------------------------
+    # Paginated list / export
+    # ------------------------------------------------------------------
 
     async def get_paginated_invoices(
         self,
         page: int = 1,
         per_page: int = 20,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-        search: str | None = None
-    ) -> tuple[Sequence[Invoice], int]:
-        return await self.repository.get_paginated(
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> tuple[list[InvoiceDoc], int]:
+        return await self.repo.get_paginated(
             page=page,
             per_page=per_page,
             start_date=start_date,
             end_date=end_date,
             status=status,
-            search=search
+            search=search,
         )
-        
+
     async def get_for_export(
         self,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        status: str | None = None,
-        search: str | None = None
-    ) -> Sequence[Invoice]:
-        return await self.repository.get_for_export(
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> list[InvoiceDoc]:
+        return await self.repo.get_for_export(
             start_date=start_date,
             end_date=end_date,
             status=status,
-            search=search
+            search=search,
         )
 
-    async def get_next_invoice_number(self) -> str:
-        # Non-reserving preview honoring settings prefix
-        prefix = "INV"
-        try:
-            settings_val = await self.settings_repository.get_settings()
-            if settings_val and isinstance(settings_val, dict):
-                prefix = settings_val.get("invoice", {}).get("prefix", "INV") or "INV"
-        except Exception:
-            pass
+    # ------------------------------------------------------------------
+    # Get single invoice
+    # ------------------------------------------------------------------
 
-        import datetime
-        from sqlalchemy import select
-        from backend.modules.invoices.models import InvoiceSequence
-        
-        current_year = datetime.datetime.now().year
-        stmt = select(InvoiceSequence).where(
-            InvoiceSequence.prefix == prefix,
-            InvoiceSequence.year == current_year
-        )
-        result = await self.session.execute(stmt)
-        seq = result.scalar_one_or_none()
-        next_num = (seq.last_number + 1) if seq else 1
-        return f"{prefix}-{next_num:05d}"
-
-    async def get_invoice(self, invoice_id: UUID) -> Invoice:
-        invoice = await self.repository.get_by_id(invoice_id)
+    async def get_invoice(self, invoice_id: str | UUID) -> InvoiceDoc:
+        invoice = await self.repo.get_by_id(str(invoice_id))
         if not invoice:
-            raise NotFoundException("Invoice not found")
+            raise NotFoundException("Invoice not found.", resource="invoice", resource_id=str(invoice_id))
         return invoice
 
-    async def cancel_invoice(self, invoice_id: UUID) -> Invoice:
+    # ------------------------------------------------------------------
+    # Preview next invoice number (non-reserving)
+    # ------------------------------------------------------------------
+
+    async def get_next_invoice_number(self) -> str:
+        prefix = await self._get_prefix()
+        reset_policy = await self._get_reset_policy()
+        invoice_settings = (await self.settings_repo.get_settings() or {}).get("invoice", {})
+        return await peek_next_invoice_number(
+            db=self.db,
+            prefix=prefix,
+            reset_policy=reset_policy,
+            starting_number=int(invoice_settings.get("startingNumber", 1)),
+        )
+
+    # ------------------------------------------------------------------
+    # Cancel invoice
+    # ------------------------------------------------------------------
+
+    async def cancel_invoice(self, invoice_id: str | UUID) -> InvoiceDoc:
         """
-        Cancels an invoice and restores stock.
+        Cancel an invoice:
+          1. Verify it exists and is not already cancelled.
+          2. Restore stock for all product-linked items.
+          3. Write InventoryLog entries (INVOICE_CANCELLED).
+          4. Update invoice status to 'Cancelled'.
+
+        Runs with ACID transaction on replica set; sequential on standalone.
         """
-        from backend.modules.inventory.models import InventoryLog
-        
         invoice = await self.get_invoice(invoice_id)
         if invoice.status == "Cancelled":
-            return invoice
+            raise InvoiceAlreadyCancelledException(invoice.invoice_no)
 
-        invoice.status = "Cancelled"
+        client = get_mongo_client()
+        try:
+            hello = await client.admin.command("hello")
+            is_replica_set = "setName" in hello
+        except Exception:
+            is_replica_set = False
 
-        # Restore stock
+        if is_replica_set:
+            result_holder: list[InvoiceDoc] = []
+
+            async def _cancel_callback(session: Any) -> None:
+                updated = await self._do_cancel_writes(invoice, session=session)
+                result_holder.append(updated)
+
+            for attempt in range(_MAX_RETRIES):
+                async with client.start_session() as session:
+                    try:
+                        await session.with_transaction(_cancel_callback)
+                        return result_holder[-1]
+                    except PyMongoError as exc:
+                        if exc.has_error_label("TransientTransactionError") and attempt < _MAX_RETRIES - 1:
+                            delay = _RETRY_BASE_DELAY * (2 ** attempt)
+                            logger.warning("TransientTransactionError on cancel attempt %d; retrying in %.2fs", attempt + 1, delay)
+                            result_holder.clear()
+                            await asyncio.sleep(delay)
+                            continue
+                        raise
+        else:
+            raise BadRequestException("Cancellation requires MongoDB replica set rs0; no data was written.")
+
+    async def _do_cancel_writes(self, invoice: InvoiceDoc, session: Any) -> InvoiceDoc:
+        if not await self.repo.cancel_invoice(invoice.id, session=session):
+            raise InvoiceAlreadyCancelledException(invoice.invoice_no)
+        col_products = self.db["products"]
+        col_inv_logs = self.db["inventory_logs"]
+        inv_log_docs = []
+
         for item in invoice.items:
-            if item.product_id:
-                product = await self.product_repository.get_by_id(item.product_id)
-                if product:
-                    qty_before = product.stock
-                    product.stock += item.qty
-                    qty_after = product.stock
-                    await self.product_repository.update(product)
-                    
-                    # Create InventoryLog
-                    inv_log = InventoryLog(
-                        product_id=product.id,
-                        invoice_id=invoice.id,
-                        change_type="INVOICE_CANCELLED",
-                        qty_before=qty_before,
-                        qty_change=item.qty,
-                        qty_after=qty_after,
-                        note=f"Cancelled on invoice {invoice.invoice_no}"
-                    )
-                    self.session.add(inv_log)
+            if not item.product_id:
+                continue
+            pid = item.product_id
+            product = await self.product_repo.get_by_id(pid)
+            qty_before = product.stock if product else 0
 
-        return await self.repository.update(invoice)
+            kwargs: dict[str, Any] = {}
+            if session is not None:
+                kwargs["session"] = session
+            before = await col_products.find_one_and_update(
+                {"_id": pid},
+                {
+                    "$inc": {"stock": item.qty},
+                    "$set": {"updated_at": datetime.now(timezone.utc)},
+                },
+                **kwargs,
+            )
+            if not before:
+                continue  # Deleted products retain invoice snapshots but have no stock to restore.
+            qty_before = before["stock"]
+            qty_after = qty_before + item.qty
 
-    async def delete_invoice(self, invoice_id: UUID) -> None:
+            log = InventoryLogDoc(
+                product_id=pid,
+                invoice_id=invoice.id,
+                change_type="INVOICE_CANCELLED",
+                qty_before=qty_before,
+                qty_change=item.qty,
+                qty_after=qty_after,
+                note=f"Cancelled invoice {invoice.invoice_no}",
+            )
+            inv_log_docs.append(log.to_mongo())
+
+        if inv_log_docs:
+            kwargs_logs: dict[str, Any] = {}
+            if session is not None:
+                kwargs_logs["session"] = session
+            await col_inv_logs.insert_many(inv_log_docs, **kwargs_logs)
+
+        # Update invoice status
+        kwargs_inv: dict[str, Any] = {}
+        if session is not None:
+            kwargs_inv["session"] = session
+        invoice.status = "Cancelled"
+        return invoice
+
+    # ------------------------------------------------------------------
+    # Delete invoice
+    # ------------------------------------------------------------------
+
+    async def delete_invoice(self, invoice_id: str | UUID) -> None:
         """
-        Hard deletion of an invoice. Only allows deletion if cancelled first or handles stock differently.
-        For safety, we recommend cancelling instead, but we'll implement delete_invoice just in case.
+        Hard-delete an invoice.
+
+        Policy: only allowed if already Cancelled (to prevent accidental loss
+        of audit trail for issued invoices). The counter is never decremented.
         """
         invoice = await self.get_invoice(invoice_id)
-        await self.repository.delete(invoice)
+        if invoice.status != "Cancelled":
+            raise BadRequestException(
+                user_message=(
+                    "Only cancelled invoices can be permanently deleted. "
+                    "Cancel the invoice first, then delete it."
+                ),
+                detail=f"Attempted to hard-delete non-cancelled invoice {invoice.invoice_no}",
+            )
+        await self.db["invoices"].delete_one({"_id": invoice.id})
+        logger.info("Hard-deleted cancelled invoice: %s (id=%s)", invoice.invoice_no, invoice.id)

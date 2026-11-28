@@ -1,52 +1,47 @@
 """
-ShopManager OS — User Database Model
-
-Purpose:
-    Defines the SQLAlchemy ORM model for the 'users' table.
-    Stores operator credentials for ShopManager OS authentication.
-
-Responsibilities:
-    - Map the users table to a Python class
-    - Define all column types and constraints
-
-Dependencies:
-    - SQLAlchemy 2.0
-    - backend.shared.database.base (Base, UUIDPrimaryKeyMixin, TimestampMixin)
-
-Notes:
-    - Passwords are NEVER stored in plain text. Only bcrypt hashes are stored.
-    - V1 supports a single operator (no multi-user/RBAC).
-    - The username column has a UNIQUE constraint to prevent duplicate logins.
+ShopManager OS — User Document Model (MongoDB)
 """
 
-from sqlalchemy import String
-from sqlalchemy.orm import Mapped, mapped_column
+from __future__ import annotations
 
-from backend.shared.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from datetime import datetime
+from typing import Optional
+
+from pydantic import Field
+
+from backend.shared.database.mongo_model import BaseMongoModel
 
 
-class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+class UserDoc(BaseMongoModel):
     """
-    Represents an operator account in ShopManager OS.
-
-    Table: users
+    MongoDB document model for the 'users' collection.
     """
 
-    __tablename__ = "users"
-
-    username: Mapped[str] = mapped_column(
-        String(50),
-        unique=True,
-        nullable=False,
-        index=True,
-        comment="Login username for the operator. Must be unique.",
+    username: str = Field(..., description="Display username.")
+    username_lower: str = Field(..., description="Lowercased username for unique index lookups.")
+    password_hash: str = Field(..., description="bcrypt hash of the password.")
+    role: str = Field(default="operator", description="User role; reserved for RBAC.")
+    is_active: bool = Field(default=True, description="False = soft-disabled account.")
+    token_version: int = Field(
+        default=0,
+        description="Incremented on password change/logout-all; invalidates outstanding JWTs.",
+    )
+    recovery_key_hash: Optional[str] = Field(
+        default=None,
+        description="SHA-256 of the one-time recovery key shown at setup. Never the raw key.",
+    )
+    failed_login_attempts: int = Field(
+        default=0,
+        description="Counter reset to 0 on successful login.",
+    )
+    lockout_until: Optional[datetime] = Field(
+        default=None,
+        description="UTC datetime; account is locked until this time elapses.",
+    )
+    last_login_at: Optional[datetime] = Field(
+        default=None,
+        description="UTC datetime of the last successful login.",
     )
 
-    password_hash: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-        comment="bcrypt hash of the operator's password. Never store plain text.",
-    )
 
-    def __repr__(self) -> str:
-        return f"<User id={self.id} username={self.username!r}>"
+User = UserDoc

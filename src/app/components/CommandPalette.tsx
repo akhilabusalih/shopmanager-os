@@ -1,3 +1,4 @@
+import { fetchApi, listItems } from "../../lib/api";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
@@ -122,6 +123,8 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       return;
     }
 
+    let cancelled = false;
+    const search = async () => {
     // Search through pages
     const pageResults = pages.filter(
       (page) =>
@@ -130,7 +133,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     );
 
     // Search through customers
-    const customers = JSON.parse(localStorage.getItem("customers") || "[]");
+    const customers = listItems(await fetchApi("/customers"));
     const customerResults: SearchResult[] = customers
       .filter((c: any) =>
         c.name.toLowerCase().includes(query.toLowerCase()) ||
@@ -148,7 +151,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       }));
 
     // Search through products
-    const products = JSON.parse(localStorage.getItem("products") || "[]");
+    const products = listItems(await fetchApi("/products"));
     const productResults: SearchResult[] = products
       .filter((p: any) =>
         p.name.toLowerCase().includes(query.toLowerCase()) ||
@@ -166,7 +169,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       }));
 
     // Search through invoices
-    const invoices = JSON.parse(localStorage.getItem("invoices") || "[]");
+    const invoices = listItems(await fetchApi(`/invoices?search=${encodeURIComponent(query)}&per_page=5`)).map((r: any) => ({...r, customer: {name: r.customer_name}}));
     const invoiceResults: SearchResult[] = invoices
       .filter((i: any) =>
         i.id.toLowerCase().includes(query.toLowerCase()) ||
@@ -176,14 +179,18 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       .map((i: any) => ({
         id: i.id,
         type: "invoice" as const,
-        title: i.id,
+        title: i.invoice_no,
         subtitle: `${i.customer?.name} • ₹${i.total?.toFixed(2)}`,
         icon: Receipt,
         action: () => { navigate("/history"); onClose(); },
       }));
 
+    if (cancelled) return;
     setResults([...pageResults, ...customerResults, ...productResults, ...invoiceResults]);
     setSelectedIndex(0);
+    };
+    search().catch(() => { if (!cancelled) setResults(pages); });
+    return () => { cancelled = true; };
   }, [query, isOpen]);
 
   useEffect(() => {
@@ -192,10 +199,10 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setSelectedIndex((prev) => (prev + 1) % results.length);
+        setSelectedIndex((prev) => (prev + 1) % Math.max(1, results.length));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
+        setSelectedIndex((prev) => (prev - 1 + results.length) % Math.max(1, results.length));
       } else if (e.key === "Enter") {
         e.preventDefault();
         if (results[selectedIndex]) {

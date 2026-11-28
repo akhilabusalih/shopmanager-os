@@ -1,3 +1,4 @@
+import { fetchApi, listItems } from "../../lib/api";
 import { useState, useEffect } from "react";
 import { Search, Plus, Edit2, Trash2, Package, X, Hash, DollarSign, Box } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -11,6 +12,7 @@ type Product = {
   price: number;
   stock: number;
   category?: string;
+  gstRate?: number;
   unit?: string;
 };
 
@@ -24,30 +26,11 @@ export function Products() {
   const [isCreating, setIsCreating] = useState(false);
   const [formData, setFormData] = useState<Partial<Product>>({});
 
-  useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      setProducts(JSON.parse(stored));
-    } else {
-      const mockProducts: Product[] = [
-        { id: "PRD-001", name: "Wireless Mouse", description: "Ergonomic wireless mouse with USB receiver", hsn: "84716060", price: 450, stock: 120, category: "Electronics", unit: "pcs" },
-        { id: "PRD-002", name: "Mechanical Keyboard", description: "RGB backlit mechanical gaming keyboard", hsn: "84716060", price: 2100, stock: 45, category: "Electronics", unit: "pcs" },
-        { id: "PRD-003", name: "24-inch Monitor", description: "Full HD LED display with HDMI", hsn: "85285200", price: 12500, stock: 15, category: "Electronics", unit: "pcs" },
-        { id: "PRD-004", name: "USB-C Hub", description: "7-in-1 USB-C multiport adapter", hsn: "85366990", price: 850, stock: 200, category: "Accessories", unit: "pcs" },
-        { id: "PRD-005", name: "Laptop Stand", description: "Aluminum adjustable laptop stand", hsn: "73269099", price: 1200, stock: 80, category: "Accessories", unit: "pcs" },
-        { id: "PRD-006", name: "HDMI Cable 2m", description: "High speed HDMI cable", hsn: "85444900", price: 350, stock: 150, category: "Cables", unit: "pcs" },
-        { id: "PRD-007", name: "Webcam 1080p", description: "Full HD webcam with microphone", hsn: "85258020", price: 2800, stock: 12, category: "Electronics", unit: "pcs" },
-        { id: "PRD-008", name: "Power Bank 10000mAh", description: "Fast charging portable power bank", hsn: "85076000", price: 1500, stock: 65, category: "Electronics", unit: "pcs" },
-      ];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(mockProducts));
-      setProducts(mockProducts);
-    }
-  }, []);
-
-  const saveProducts = (newProducts: Product[]) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(newProducts));
-    setProducts(newProducts);
+  const load = async () => {
+    const records = await fetchApi("/products");
+    setProducts(listItems(records).map((r: any) => ({ ...r, gstRate: r.gst_rate })));
   };
+  useEffect(() => { load().catch(e => toast.error(e.message)); }, []);
 
   const handleClosePanel = () => {
     setSelectedProduct(null);
@@ -72,50 +55,28 @@ export function Products() {
 
   const handleCreate = () => {
     setSelectedProduct(null);
-    setFormData({ unit: "pcs", stock: 0, price: 0 });
+    const defaults = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").productDefaults || {};
+    setFormData({ unit: defaults.defaultUnit || "pcs", gstRate: defaults.defaultGSTRate ?? 18, stock: 0, price: 0 });
     setIsEditing(true);
     setIsCreating(true);
   };
 
-  const handleDelete = (p: Product) => {
-    if (confirm(`Are you sure you want to delete ${p.name}?`)) {
-      const updated = products.filter(prod => prod.id !== p.id);
-      saveProducts(updated);
-      toast.success(`${p.name} deleted successfully`);
-      handleClosePanel();
-    }
+  const [saving, setSaving] = useState(false);
+  const handleDelete = async (record: Product) => {
+    if (!confirm(`Delete ${record.name}?`)) return;
+    try { await fetchApi(`/products/${record.id}`, { method: "DELETE" }); await load(); handleClosePanel(); toast.success("Deleted"); }
+    catch (e: any) { toast.error(e.message); }
   };
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (!formData.name || !formData.hsn || formData.price === undefined) {
-      toast.error("Name, HSN, and price are required");
-      return;
-    }
-
-    if (isCreating) {
-      const newProduct: Product = {
-        id: `PRD-${String(products.length + 1).padStart(3, '0')}`,
-        name: formData.name!,
-        description: formData.description || "",
-        hsn: formData.hsn!,
-        price: Number(formData.price),
-        stock: Number(formData.stock) || 0,
-        category: formData.category || "",
-        unit: formData.unit || "pcs",
-      };
-      saveProducts([...products, newProduct]);
-      toast.success(`${newProduct.name} added successfully`);
-    } else if (selectedProduct) {
-      const updated = products.map(p =>
-        p.id === selectedProduct.id ? { ...p, ...formData, price: Number(formData.price), stock: Number(formData.stock) } : p
-      );
-      saveProducts(updated);
-      toast.success(`${formData.name} updated successfully`);
-    }
-
-    handleClosePanel();
+    if (saving) return;
+    setSaving(true);
+    try {
+      const payload = { expected_stock: selectedProduct?.stock, name: formData.name, hsn: formData.hsn, price: Number(formData.price), stock: Number(formData.stock),
+        unit: formData.unit || "pcs", description: formData.description || "", category: formData.category || "", gst_rate: formData.gstRate ?? 18 };
+      await fetchApi(isCreating ? "/products" : `/products/${selectedProduct!.id}`, { method: isCreating ? "POST" : "PATCH", body: payload });
+      await load(); handleClosePanel(); toast.success("Saved");
+    } catch (error: any) { toast.error(error.message); } finally { setSaving(false); }
   };
 
   const filteredProducts = products.filter(p =>
@@ -339,6 +300,7 @@ export function Products() {
                   </div>
                 </div>
 
+                <label className="block text-sm">GST Rate (%)<input type="number" min="0" max="100" step="0.01" readOnly={!isEditing} value={formData.gstRate ?? 18} onChange={e=>setFormData({...formData, gstRate: Number(e.target.value)})} className="block w-full border rounded p-2"/></label>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Category</label>
@@ -378,7 +340,7 @@ export function Products() {
                       Cancel
                     </button>
                     <button
-                      type="submit"
+                      type="submit" disabled={saving}
                       className="flex-1 bg-amber-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-amber-700 transition-colors shadow-sm"
                     >
                       {isCreating ? "Save Product" : "Update Product"}

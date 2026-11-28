@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useNavigate } from "react-router";
 import {
   Users,
@@ -21,7 +22,7 @@ import {
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { PowerDialog } from "../components/PowerDialog";
-import { fetchApi } from "../../lib/api";
+import { fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
 
 type RecentInvoice = {
   id: string;
@@ -124,63 +125,6 @@ export function Dashboard() {
   }, []);
 
   useEffect(() => {
-    const useLegacyFallback = localStorage.getItem("shopmanager_migrated") !== "true";
-    const applyData = (invoices: any[], products: any[], customers: any[]) => {
-
-    // Recent invoices — last 8, newest first
-    const recent = invoices
-      .slice()
-      .reverse()
-      .slice(0, 8)
-      .map((inv) => ({
-        id: inv.id,
-        invoiceNo: inv.invoice_no || inv.invoiceNo || inv.id,
-        customer: inv.customer_name || inv.customer?.name || inv.customerName || "Walk-In",
-        date: inv.invoice_date || inv.date || inv.created_at || inv.createdAt || "",
-        amount: inv.total || inv.grandTotal || 0,
-        status: inv.status || "Paid",
-      }));
-    setRecentInvoices(recent);
-
-    // Quick stats
-    const today = new Date().toDateString();
-    const todayInvoices = invoices.filter((i) => new Date(i.date || i.createdAt || "").toDateString() === today);
-    const todaySales = todayInvoices.reduce((s, i) => s + (i.grandTotal || i.total || 0), 0);
-    const totalSales = invoices.reduce((s, i) => s + (i.grandTotal || i.total || 0), 0);
-    const low = products.filter((p) => (p.stock ?? 0) < 20).length;
-    setLowStockCount(low);
-
-    setStats([
-      {
-        label: "Today's Sales",
-        value: `₹${todaySales.toLocaleString("en-IN")}`,
-        sub: `${todayInvoices.length} invoice${todayInvoices.length !== 1 ? "s" : ""}`,
-        icon: TrendingUp,
-        color: "text-emerald-600",
-      },
-      {
-        label: "Total Revenue",
-        value: `₹${totalSales.toLocaleString("en-IN")}`,
-        sub: `${invoices.length} invoices total`,
-        icon: Receipt,
-        color: "text-blue-600",
-      },
-      {
-        label: "Customers",
-        value: customers.length.toString(),
-        sub: "in database",
-        icon: Users,
-        color: "text-indigo-600",
-      },
-      {
-        label: "Low Stock",
-        value: low.toString(),
-        sub: low > 0 ? "items need attention" : "All stocked up",
-        icon: AlertTriangle,
-        color: low > 0 ? "text-amber-600" : "text-slate-400",
-      },
-    ]);
-    };
 
     Promise.all([
       fetchApi("/analytics/summary?period=today"),
@@ -189,13 +133,13 @@ export function Dashboard() {
       fetchApi("/products?per_page=100"),
       fetchApi("/settings"),
     ]).then(([today, all, invoicePage, productPage, settings]) => {
-      const products = productPage.items || [];
+      const products = listItems(productPage);
       setShopData(settings.settings || {});
       setRecentInvoices((invoicePage.items || []).map((inv: any) => ({
         id: inv.id, invoiceNo: inv.invoice_no, customer: inv.customer_name || "Walk-In",
         date: inv.invoice_date, amount: inv.total, status: inv.status,
       })));
-      const low = products.filter((p: any) => (p.stock ?? 0) < 20).length;
+      const low = products.filter((p: any) => (p.stock ?? 0) <= (settings.settings?.productDefaults?.lowStockThreshold ?? 10)).length;
       setLowStockCount(low);
       setStats([
         { label: "Today's Sales", value: `₹${today.total_revenue.toLocaleString("en-IN")}`, sub: `${today.total_invoices} invoice${today.total_invoices !== 1 ? "s" : ""}`, icon: TrendingUp, color: "text-emerald-600" },
@@ -204,18 +148,7 @@ export function Dashboard() {
         { label: "Low Stock", value: String(low), sub: low > 0 ? "items need attention" : "All stocked up", icon: AlertTriangle, color: low > 0 ? "text-amber-600" : "text-slate-400" },
       ]);
       setIsOffline(false);
-    }).catch(() => {
-      if (!useLegacyFallback) return;
-      try {
-        const invoices = JSON.parse(localStorage.getItem("invoices") || "[]");
-        const products = JSON.parse(localStorage.getItem("products") || "[]");
-        const customers = JSON.parse(localStorage.getItem("customers") || "[]");
-        const rawSettings = localStorage.getItem("shopmanager_settings") || localStorage.getItem("shopmanager_shop_data");
-        if (rawSettings) setShopData(JSON.parse(rawSettings));
-        applyData(invoices, products, customers);
-        setIsOffline(true);
-      } catch { setIsOffline(true); }
-    });
+    }).catch(e => { setIsOffline(true); toast.error(e.message); });
   }, []);
 
   const dateStr = now.toLocaleDateString("en-IN", {

@@ -18,10 +18,11 @@ import { NewCustomerModal } from "../components/billing/NewCustomerModal";
 import { ProductTable } from "../components/billing/ProductTable";
 import { InvoicePreviewA4 } from "../components/billing/InvoicePreviewA4";
 import { InvoicePreviewThermal } from "../components/billing/InvoicePreviewThermal";
-import { fetchApi } from "../../lib/api";
+import { fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
 
 function newItem(): InvoiceItem {
-  return { id: crypto.randomUUID(), description: "", hsn: "", qty: 1, unit: "pcs", rate: 0, gstRate: 18 };
+  const defaults = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").productDefaults || {};
+  return { id: crypto.randomUUID(), description: "", hsn: "", qty: 1, unit: defaults.defaultUnit || "pcs", rate: 0, gstRate: defaults.defaultGSTRate ?? 18 };
 }
 
 const PAYMENT_OPTIONS: { id: PaymentMethod; label: string; icon: any }[] = [
@@ -87,14 +88,17 @@ export function Billing() {
   };
 
   useEffect(() => {
+    fetchApi("/settings").then(r => {
+      setOutputMode(r.settings.print?.defaultOutput || "a4");
+    }).catch(e => toast.error(e.message));
     loadNextNumber();
-    const isMigrated = localStorage.getItem("shopmanager_migrated") === "true";
+    const isMigrated = true;
 
     // Fetch live customers with fallback
     fetchApi("/customers?per_page=100")
       .then(res => {
-        if (res?.items) {
-          const apiCusts: Customer[] = res.items.map((item: any) => ({
+        if (Array.isArray(res) || res?.items) {
+          const apiCusts: Customer[] = listItems(res).map((item: any) => ({
             id: item.id,
             name: item.name,
             phone: item.phone,
@@ -121,8 +125,8 @@ export function Billing() {
     // Fetch live products with fallback
     fetchApi("/products?per_page=100")
       .then(res => {
-        if (res?.items) {
-          const apiProds: Product[] = res.items.map((item: any) => ({
+        if (Array.isArray(res) || res?.items) {
+          const apiProds: Product[] = listItems(res).map((item: any) => ({
             id: item.id,
             name: item.name,
             hsn: item.hsn,
@@ -227,7 +231,7 @@ export function Billing() {
   };
 
   // ── Computed ───────────────────────────────────────────────────────────
-  const totals = computeInvoiceTotals(items);
+  const totals = computeInvoiceTotals(items, customerMode === "existing" && !!selectedCustomer?.stateCode && selectedCustomer.stateCode !== JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").gst?.stateCode);
   const filteredCustomers = customers.filter(
     c =>
       (c.name ?? "").toLowerCase().includes(customerSearch.toLowerCase()) ||
@@ -257,7 +261,7 @@ export function Billing() {
   const handleSelectProduct = (itemId: string, product: Product) => {
     setItems(prev => prev.map(i =>
       i.id === itemId
-        ? { ...i, productId: product.id, description: product.name, hsn: product.hsn, rate: product.price, unit: product.unit || "pcs", gstRate: product.gstRate ?? 18 }
+        ? { ...i, productId: product.id, description: product.name, hsn: product.hsn, rate: (() => { const s = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}"); return s.productDefaults?.priceIncludesGST ? Number((product.price / (1 + (product.gstRate ?? 18) / 100)).toFixed(4)) : product.price; })(), unit: product.unit || "pcs", gstRate: product.gstRate ?? 18 }
         : i
     ));
   };
@@ -303,15 +307,15 @@ export function Billing() {
     toast.success("Draft saved successfully");
   };
 
-  const handleSaveInvoice = async () => {
-    if (!validate()) return;
+  const handleSaveInvoice = async (printAfter = false) => {
+    if (isSaving || !validate()) return;
     setIsSaving(true);
     try {
       const isUuid = (id?: string) => !!id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
       const payload = {
         invoice_date: details.invoiceDate || todayDate(),
-        status: "Paid",
+        status: paymentMethod === "credit" ? "Credit" : "Paid",
         customer_id: customerMode === "existing" && isUuid(selectedCustomer?.id) ? selectedCustomer!.id : null,
         customer_name: customerMode === "walkin" ? walkinName : (selectedCustomer?.name || "Walk-In"),
         customer_phone: customerMode === "walkin" ? (walkinPhone || null) : (selectedCustomer?.phone || null),
@@ -322,7 +326,7 @@ export function Billing() {
         subtotal: totals.totalTaxable,
         cgst: totals.totalCGST,
         sgst: totals.totalSGST,
-        igst: 0,
+        igst: totals.totalIGST,
         total: totals.grandTotal,
         payment_method: paymentMethod,
         items: items.map(item => ({
@@ -345,6 +349,8 @@ export function Billing() {
 
       localStorage.removeItem("shopmanager_billing_draft");
 
+      const behavior = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").print?.printBehavior;
+      if (printAfter || behavior === "auto" || (behavior === "ask" && confirm("Invoice saved. Print it now?"))) await printInvoice(res.id, outputMode).catch(e => toast.error(`Invoice saved; printing failed: ${e.message}. Reprint from history.`));
       toast.success(`Invoice ${definitiveNo} saved successfully`);
       handleClear();
     } catch (err: any) {
@@ -356,8 +362,8 @@ export function Billing() {
 
   const handlePrint = () => {
     if (!validate()) return;
-    toast.info(`Print triggered — ${outputMode === "a4" ? "A4 GST Invoice" : "Thermal Receipt"}`);
-    window.print();
+    return handleSaveInvoice(true);
+
   };
 
   // ── Render ─────────────────────────────────────────────────────────────
@@ -733,7 +739,7 @@ export function Billing() {
               Save Draft
             </button>
             <div className="flex-1" />
-            <button onClick={handleSaveInvoice} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm">
+            <button onClick={() => handleSaveInvoice()} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm">
               <FileCheck className="w-3.5 h-3.5" />
               Save Invoice
             </button>

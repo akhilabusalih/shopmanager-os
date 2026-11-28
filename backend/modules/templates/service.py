@@ -2,10 +2,8 @@
 ShopManager OS — Invoice Template Service
 """
 
-from typing import Sequence
+from typing import Any, Sequence
 from uuid import UUID
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.modules.templates.default_templates import A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE
 from backend.modules.templates.models import InvoiceTemplate
@@ -14,9 +12,9 @@ from backend.shared.exceptions.app_exceptions import NotFoundException
 
 
 class InvoiceTemplateService:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-        self.repository = InvoiceTemplateRepository(session)
+    def __init__(self, session_or_db: Any = None):
+        self.session_or_db = session_or_db
+        self.repository = InvoiceTemplateRepository(session_or_db)
 
     async def seed_default_templates_if_missing(self) -> None:
         """
