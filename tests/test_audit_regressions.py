@@ -17,7 +17,7 @@ from backend.modules.settings.dto import UpdateSettingsRequest
 from backend.modules.settings.service import SettingsService
 from backend.modules.backup.service import BackupService
 from backend.shared.exceptions.app_exceptions import BadRequestException, InvalidTokenException
-from backend.shared.middleware.auth_guard import get_current_user
+from backend.shared.middleware.auth_guard import get_current_session
 from backend.shared.utils.gst_service import GSTService
 from test_phase4_billing_acid import FakeDB, billing_context, _make_product, _make_invoice_create
 from test_phase3_auth_hardened import FakeDB as AuthDB
@@ -139,8 +139,8 @@ async def test_revoked_token_is_rejected_on_business_guard():
     import jwt
     from backend.config.settings import get_settings
     from fastapi.security import HTTPAuthorizationCredentials
-    token = jwt.encode({'sub': 'operator', 'username': 'admin', 'tv': 0}, get_settings().SECRET_KEY, algorithm='HS256')
+    token = jwt.encode({'sub': 'operator', 'username': 'admin', 'tv': 0, 'exp': 4102444800}, get_settings().SECRET_KEY, algorithm='HS256')
     db = MagicMock()
     db.__getitem__.return_value.find_one = AsyncMock(return_value={'token_version': 1})
     with patch('backend.config.database.get_database', return_value=db), pytest.raises(InvalidTokenException):
-        await get_current_user(HTTPAuthorizationCredentials(scheme='Bearer', credentials=token))
+        await get_current_session(HTTPAuthorizationCredentials(scheme='Bearer', credentials=token))

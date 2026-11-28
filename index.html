@@ -1,22 +1,70 @@
-
-  <!DOCTYPE html>
-  <html lang="en">
-    <head>
-      
-      <meta charset="UTF-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-      <title>Review Document (Copy)</title>
-      <meta name="description" content="This web application streamlines project management by enabling teams to collaborate, track progress, and enhance productivity through organized task management." />
-      <meta name="robots" content="noindex, nofollow" />
-      <style>html, body { height: 100%; margin: 0; } #root { height: 100%; }</style>
-      
-    </head>
-
-    <body>
-      
-      <div id="root"></div>
-      <script type="module" src="/src/main.tsx"></script>
-      
-    </body>
-  </html>
-  
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShopManager OS</title>
+    <meta name="description" content="Billing, inventory and shop management." />
+    <meta name="robots" content="noindex, nofollow" />
+    <style>
+      html, body, #root { height: 100%; margin: 0; }
+      #startup-shell { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: #f8fafc; color: #0f172a; font: 16px system-ui, sans-serif; }
+      #startup-shell[hidden] { display: none; }
+      #startup-shell .startup-spinner[hidden] { display: none; }
+      .startup-card { text-align: center; max-width: 380px; padding: 32px; }
+      .startup-icon { display: grid; place-items: center; width: 56px; height: 56px; background: #2563eb; color: white; border-radius: 16px; margin: 0 auto 20px; }
+      .startup-card h1 { font-size: 22px; margin: 0 0 10px; }
+      .startup-card p { font-size: 14px; line-height: 1.6; color: #475569; }
+      .startup-spinner { display: inline-block; width: 22px; height: 22px; border: 3px solid #bfdbfe; border-top-color: #2563eb; border-radius: 50%; animation: startup-spin 1s linear infinite; margin-top: 12px; }
+      #startup-reload { padding: 10px 16px; border: 0; border-radius: 8px; background: #2563eb; color: white; font: inherit; cursor: pointer; }
+      @keyframes startup-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .startup-spinner { animation: none; } }
+    </style>
+    <script>
+      // Vite rewrites the module tag in production, so observe failures independently.
+      window.addEventListener('error', event => {
+        if (event.target instanceof HTMLScriptElement && event.target.type === 'module') {
+          window.ShopManagerEntryFailed = true;
+          window.ShopManagerBoot?.fail();
+        }
+      }, true);
+    </script>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;family=Inter:wght@400;500;600;700&amp;display=swap" media="print" onload="this.media='all'" />
+  </head>
+  <body>
+    <div id="startup-shell" role="status" aria-live="polite">
+      <div class="startup-card">
+        <div class="startup-icon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10v10h18V10M2 10l2-7h16l2 7M8 20v-7h8v7M2 10h20"/></svg></div>
+        <h1>ShopManager OS</h1>
+        <p id="startup-message">Starting your shop workspace…</p>
+        <span class="startup-spinner" aria-hidden="true"></span>
+        <p id="startup-slow" hidden>This is taking longer than usual. Check your connection or reload to retry.</p>
+        <button id="startup-reload" type="button" hidden onclick="window.location.reload()">Reload application</button>
+      </div>
+    </div>
+    <div id="root"></div>
+    <noscript><style>#startup-shell { display: none; }</style><p>ShopManager OS needs JavaScript. Enable it and reload this page.</p></noscript>
+    <script>
+      (() => {
+        const shell = document.getElementById('startup-shell');
+        const message = document.getElementById('startup-message');
+        const slow = document.getElementById('startup-slow');
+        const reload = document.getElementById('startup-reload');
+        let timer;
+        const startTimer = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => { slow.hidden = false; reload.hidden = false; }, 8000);
+        };
+        window.ShopManagerBoot = {
+          show(text) { const wasHidden = shell.hidden; shell.hidden = false; message.textContent = text; if (wasHidden) startTimer(); },
+          hide() { shell.hidden = true; clearTimeout(timer); slow.hidden = true; reload.hidden = true; },
+          fail() { shell.hidden = false; clearTimeout(timer); message.textContent = 'Unable to load the application. Check your connection and reload to retry.'; reload.hidden = false; shell.querySelector('.startup-spinner').hidden = true; }
+        };
+        performance.mark('shopmanager:html-shell');
+        if (window.ShopManagerEntryFailed) window.ShopManagerBoot.fail();
+        else startTimer();
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx" onerror="window.ShopManagerBoot.fail()"></script>
+  </body>
+</html>

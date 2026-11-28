@@ -240,6 +240,7 @@ class SetupResponse(BaseModel):
 class SessionValidationResponse(BaseModel):
     """Response for GET /api/auth/validate-session."""
 
+    locked: bool = False
     valid: bool = Field(description="True if the session token is still valid.")
     user: Optional[UserResponse] = Field(
         default=None,
@@ -263,3 +264,15 @@ class MessageResponse(BaseModel):
     """Generic response for operations that return a simple message."""
 
     message: str
+
+
+class UnlockRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=100)
+
+
+class BootstrapResponse(BaseModel):
+    needs_setup: bool = False
+    valid: bool = False
+    locked: bool = False
+    user: UserResponse | None = None
+    settings: dict | None = None

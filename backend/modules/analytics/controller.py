@@ -24,6 +24,10 @@ def get_analytics_service(db: Any = Depends(get_db)) -> AnalyticsService:
 
 class AnalyticsController:
     @staticmethod
+    async def get_dashboard(service: AnalyticsService = Depends(get_analytics_service)):
+        return await service.get_dashboard()
+
+    @staticmethod
     async def get_summary(
         period: str = Query("month", description="today|week|month|year|all"),
         service: AnalyticsService = Depends(get_analytics_service),

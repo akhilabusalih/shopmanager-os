@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, useLayoutEffect } from "react";
 import { Outlet, useLocation, Navigate, useNavigate } from "react-router";
 import { Toaster } from "sonner";
 import { AlertTriangle, RefreshCw, ServerOff } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Navbar } from "./components/Navbar";
 import { CommandPalette } from "./components/CommandPalette";
-import { fetchApi, isApiConnectionError } from "../lib/api";
+import { hideStartup, recordStartupPhase } from "../lib/startup";
+import { StartupScreen } from "./components/StartupScreen";
+
+import { session } from "../lib/sessionStore";
+import { sessionDestination } from "../lib/session";
 
 type BackendStatus = "checking" | "connected" | "unavailable";
 
@@ -19,9 +23,11 @@ export function Root() {
   
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const auth = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const isAuthenticated = auth.status === "authenticated";
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
   const [retrying, setRetrying] = useState(false);
+  const [startupError, setStartupError] = useState("");
 
   // Ctrl+K / Cmd+K to open command palette
   useEffect(() => {
@@ -39,69 +45,30 @@ export function Root() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  useEffect(() => {
-    const expired = () => { setIsAuthenticated(false); };
-    window.addEventListener("shopmanager-auth-expired", expired);
-    return () => window.removeEventListener("shopmanager-auth-expired", expired);
-  }, []);
-
   // Auth & Setup Initialization
   const initialize = useCallback(async (isRetry = false) => {
-    if (isRetry) {
-      setRetrying(true);
-    }
+    setRetrying(isRetry);
+    setIsInitializing(true);
+    setBackendStatus("checking");
+    setStartupError("");
+    const started = performance.now();
     try {
-      // 1. Check if setup is needed
-      const setupRes = await fetchApi("/auth/setup-status");
+      await session.initialize();
       setBackendStatus("connected");
-      if (setupRes.needs_setup) {
-        setIsInitializing(false);
-        if (!isOnboarding) {
-          navigate("/onboarding", { replace: true });
-        }
-        return;
-      }
-
-      // 2. Setup is complete. Do we have a token?
-      const token = localStorage.getItem("shopmanager_token");
-      if (!token) {
-        setIsAuthenticated(false);
-        setIsInitializing(false);
-        return;
-      }
-
-      // 3. Token exists, validate session
-      const sessionRes = await fetchApi("/auth/validate-session");
-      if (sessionRes && sessionRes.valid) {
-        sessionStorage.setItem("shopmanager_username", sessionRes.user.username);
-        const configured = await fetchApi("/settings");
-        if (configured.settings.security?.requirePasswordOnStartup && !sessionStorage.getItem("startup_authenticated")) {
-          localStorage.removeItem("shopmanager_token");
-          setIsAuthenticated(false);
-          return;
-        }
-        setIsAuthenticated(true);
-      } else {
-        setIsAuthenticated(false);
-        localStorage.removeItem("shopmanager_token");
-      }
     } catch (err) {
       console.error("Initialization error:", err);
-      if (isApiConnectionError(err)) {
-        setBackendStatus("unavailable");
-      } else {
-        setBackendStatus("connected");
-      }
-      setIsAuthenticated(false);
+      setStartupError(err instanceof Error ? err.message : "Unable to initialize the application.");
+      setBackendStatus("unavailable");
     } finally {
+      recordStartupPhase("session-initialization", started);
       setIsInitializing(false);
       setRetrying(false);
     }
-  }, [isOnboarding, navigate]);
+  }, []);
 
   useEffect(() => {
     initialize(false);
-  }, [location.pathname, initialize]);
+  }, [initialize]);
 
   useEffect(() => {
     if (!isAuthenticated || isLock || isLogin || isOnboarding) return;
@@ -111,23 +78,30 @@ export function Root() {
       const settings = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}");
       const minutes = Number(settings.security?.autoLock);
       if (minutes > 0) timer = setTimeout(() => {
-        localStorage.removeItem("shopmanager_token");
-        sessionStorage.setItem("shopmanager_locked", "true");
-        setIsAuthenticated(false); navigate("/lock");
+        session.lock(location.pathname + location.search).catch(console.error);
       }, minutes * 60000);
     };
     const events = ["pointerdown", "keydown", "pointermove", "shopmanager-settings"];
     events.forEach(e => window.addEventListener(e, reset)); reset();
     return () => { clearTimeout(timer); events.forEach(e => window.removeEventListener(e, reset)); };
-  }, [isAuthenticated, isLock, isLogin, isOnboarding, navigate]);
+  }, [isAuthenticated, isLock, isLogin, isOnboarding, location.pathname, location.search]);
 
-  if (isInitializing || backendStatus === "checking") {
-    return (
-      <div className="h-screen flex items-center justify-center bg-slate-50">
-        <div className="w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
-      </div>
-    );
-  }
+  const pending = isInitializing || (auth.status === "checking" && backendStatus !== "unavailable") || backendStatus === "checking";
+  const destination = sessionDestination(auth.status, location.pathname, auth.returnTo, auth.needsSetup);
+  useLayoutEffect(() => {
+    if (!pending && (!destination || backendStatus === "unavailable")) hideStartup();
+  }, [pending, destination, backendStatus]);
+
+  useEffect(() => {
+    const failed = (event: Event) => {
+      setBackendStatus("unavailable");
+      setStartupError((event as CustomEvent<string>).detail || "Unable to reconnect. Please retry.");
+    };
+    window.addEventListener("shopmanager-startup-error", failed);
+    return () => window.removeEventListener("shopmanager-startup-error", failed);
+  }, []);
+
+  if (pending) return <StartupScreen message={auth.phase} />;
 
   if (backendStatus === "unavailable") {
     return (
@@ -139,10 +113,7 @@ export function Root() {
           <h1 className="text-xl font-bold text-slate-900 mb-2">
             Backend Server Unavailable
           </h1>
-          <p className="text-sm text-slate-600 mb-6">
-            ShopManager OS cannot reach the backend API server. This usually means the
-            backend process is stopped or failed to connect to MongoDB.
-          </p>
+          <p role="alert" className="text-sm text-slate-600 mb-6">{startupError || "Unable to connect to shop services. Check that the backend and MongoDB are running."}</p>
 
           <div className="text-left bg-slate-50 rounded-xl border border-slate-200 p-4 mb-6 space-y-2 text-xs text-slate-700">
             <div className="flex items-center gap-2 font-semibold text-slate-800 mb-1">
@@ -169,10 +140,7 @@ export function Root() {
     );
   }
 
-  // Redirect to login if not authenticated and trying to access protected routes
-  if (!isAuthenticated && !isLogin && !isOnboarding && !isLock) {
-    return <Navigate to={sessionStorage.getItem("shopmanager_locked") ? "/lock" : "/login"} replace />;
-  }
+  if (destination) return <Navigate to={destination} replace />;
 
   if (isLogin || isOnboarding || isLock) {
     return (

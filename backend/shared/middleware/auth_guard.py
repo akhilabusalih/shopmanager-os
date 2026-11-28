@@ -1,36 +1,13 @@
-"""
-ShopManager OS — JWT Authentication Guard
+"""Validate JWT expiry, account revocation and per-token lock state on every request.
 
-Purpose:
-    FastAPI dependency that verifies JWT tokens on protected routes.
-    Extends standard JWT validation with token_version freshness checking.
-
-Responsibilities:
-    - Extract Bearer token from Authorization header.
-    - Verify JWT signature and expiry (PyJWT).
-    - Decode payload: sub (user_id), username, tv (token_version).
-    - Return AuthenticatedUser with all three fields.
-    - Raise HTTP 401 on missing/expired/invalid token.
-
-token_version Design:
-    - Every JWT includes `tv` (integer) in its payload.
-    - When a password is changed or sessions are explicitly invalidated,
-      `users.token_version` is incremented in MongoDB.
-    - The service layer's validate_session() compares JWT `tv` against the DB value.
-    - auth_guard only decodes the JWT; the actual DB-level version check
-      is performed by AuthService.validate_session() on the /validate-session endpoint.
-    - For other protected routes, the guard passes `token_version` through to the
-      controller/service so they can perform freshness checks when needed.
-
-Notes:
-    - V1: token_version freshness is checked on /validate-session (session keep-alive).
-      Future V2 can enable per-request DB validation at the cost of one DB read per call.
-    - Protected routes automatically return 401 if no valid token is provided.
+Session-management routes may inspect a locked session; business routes require an
+unlocked session. Database state, never browser flags, enforces this boundary.
 """
 
 from __future__ import annotations
 
 import logging
+import hashlib
 from typing import Annotated
 
 import jwt
@@ -64,10 +41,13 @@ class AuthenticatedUser(BaseModel):
 
     user_id: str
     username: str
+    session_id: str = ""
+    expires_at: int = 0
+    locked: bool = False
     token_version: int = 0  # Default 0 for backwards-compat with tokens without `tv`
 
 
-async def get_current_user(
+async def get_current_session(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> AuthenticatedUser:
     """
@@ -97,6 +77,7 @@ async def get_current_user(
             token,
             settings.SECRET_KEY,
             algorithms=["HS256"],
+            options={"require": ["sub", "exp"]},
         )
 
         user_id: str = payload.get("sub")
@@ -109,9 +90,16 @@ async def get_current_user(
 
         from backend.config.database import get_database
         user = await get_database()["users"].find_one({"_id": user_id})
-        if not user or user.get("token_version", 0) != token_version:
+        if not user or not user.get("is_active", True) or user.get("token_version", 0) != token_version:
+            raise InvalidTokenException()
+        session_id = hashlib.sha256(token.encode()).hexdigest()
+        session = await get_database()["auth_sessions"].find_one({"_id": session_id})
+        if session and session.get("state") == "revoked":
             raise InvalidTokenException()
         return AuthenticatedUser(
+            session_id=session_id,
+            expires_at=int(payload["exp"]),
+            locked=bool(session and session.get("state") == "locked"),
             user_id=user_id,
             username=username,
             token_version=token_version,
@@ -124,3 +112,11 @@ async def get_current_user(
     except jwt.InvalidTokenError as exc:
         logger.warning("Invalid JWT token received: %s", exc)
         raise InvalidTokenException()
+
+
+async def get_current_user(
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
+) -> AuthenticatedUser:
+    if current_user.locked:
+        raise HTTPException(status_code=423, detail="Session is locked. Enter your passcode to continue.")
+    return current_user

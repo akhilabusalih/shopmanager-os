@@ -46,6 +46,10 @@ npm audit
 
 Some repository tests connect to local MongoDB using the isolated `shopmanager_phase2_test` database, which they remove afterward. Transaction unit tests also use in-memory doubles; run the live replica-set and printer acceptance checks in the remediation log before shop deployment.
 
+Startup browser checks use `npm run test:browser` (installed Microsoft Edge by default). They mock API responses and never connect to store data. Backend startup tests/profiling use randomly named `shopmanager_startup_test_...` and `shopmanager_startup_profile_...` databases and remove them afterward. See [the startup performance report](docs/STARTUP_PERFORMANCE.md) for measured before/after results, production-mode checks and profiling commands.
+
+The frontend and backend must be updated together: startup now uses `/api/auth/bootstrap`, followed by the protected `/api/analytics/dashboard` summary. Restart both development servers after updating. Startup feedback is included directly in HTML; slow/failed service requests have retry actions. Web fonts are optional and no longer block startup.
+
 The production frontend is in `dist/`. Deploy it behind a server that proxies `/api` to FastAPI and returns `index.html` for client-side routes. FastAPI currently serves the API, not the frontend build. Swagger documentation is at `/docs`.
 
 ## Current behavior

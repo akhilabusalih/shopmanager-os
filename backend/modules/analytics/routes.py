@@ -15,12 +15,18 @@ from backend.modules.analytics.dto import (
     TopCustomerItem,
     GSTSummaryResponse
 )
+from backend.modules.analytics.dto import DashboardResponse
 
 router = APIRouter(
     prefix="/analytics",
     tags=["Analytics"],
     dependencies=[Depends(get_current_user)]
 )
+
+
+@router.get('/dashboard', response_model=DashboardResponse)
+async def get_dashboard(response: DashboardResponse = Depends(AnalyticsController.get_dashboard)):
+    return response
 
 @router.get(
     "/summary",

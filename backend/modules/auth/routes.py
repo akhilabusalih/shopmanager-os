@@ -8,6 +8,8 @@ Endpoints:
     GET  /api/auth/setup-status          → Check if setup is needed (public)
     POST /api/auth/setup                 → Create initial operator + get recovery key (public, once)
     POST /api/auth/login                 → Login and get JWT (public)
+    POST /api/auth/lock                  -> Restrict current session without ending it
+    POST /api/auth/unlock                -> Verify passcode and restore current session
     POST /api/auth/logout                → Logout current session (protected)
     GET  /api/auth/validate-session      → Validate current JWT session (protected)
     POST /api/auth/change-password       → Change password (protected; invalidates all sessions)
@@ -26,11 +28,14 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from fastapi.security import HTTPAuthorizationCredentials
 
 from backend.config.database import get_db
 from backend.modules.auth.controller import AuthController
 from backend.modules.auth.dto import (
     ChangePasswordRequest,
+    UnlockRequest,
+    BootstrapResponse,
     LoginRequest,
     LoginResponse,
     MessageResponse,
@@ -41,9 +46,18 @@ from backend.modules.auth.dto import (
     SetupResponse,
     SetupStatusResponse,
 )
-from backend.shared.middleware.auth_guard import AuthenticatedUser, get_current_user
+from backend.shared.middleware.auth_guard import AuthenticatedUser, get_current_user, get_current_session, bearer_scheme
 
 router = APIRouter()
+
+
+@router.get("/bootstrap", response_model=BootstrapResponse, summary="Restore startup state in one request")
+async def bootstrap(
+    db: Annotated[Any, Depends(get_db)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+):
+    # The controller performs the same expiry, revocation and lock checks as all auth routes.
+    return await AuthController(db).bootstrap(credentials)
 
 
 # =============================================================================
@@ -159,13 +173,13 @@ async def reset_password(
     description=(
         "Checks if the current JWT token is valid and the user still exists. "
         "Also verifies token_version freshness — sessions invalidated by password "
-        "changes or logout-all will return valid=false here. "
+        "changes or logout return HTTP 401; locked sessions remain valid with locked=true. "
         "The frontend calls this on startup to decide if re-login is needed."
     ),
 )
 async def validate_session(
     db: Annotated[Any, Depends(get_db)],
-    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
 ):
     controller = AuthController(db)
     return await controller.validate_session(current_user)
@@ -177,17 +191,17 @@ async def validate_session(
     summary="Logout current session",
     description=(
         "Logs out the current operator. "
-        "Stateless JWT: the client discards the token. "
+        "Revokes the current token server-side and discards it on the client. "
         "To invalidate ALL sessions (e.g., after a security event), "
         "use POST /api/auth/change-password which increments token_version."
     ),
 )
 async def logout(
     db: Annotated[Any, Depends(get_db)],
-    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
 ):
     controller = AuthController(db)
-    return await controller.logout()
+    return await controller.logout(current_user)
 
 
 @router.post(
@@ -207,3 +221,20 @@ async def change_password(
 ):
     controller = AuthController(db)
     return await controller.change_password(request, current_user)
+
+
+@router.post("/lock", response_model=MessageResponse)
+async def lock_session(
+    db: Annotated[Any, Depends(get_db)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
+):
+    return await AuthController(db).lock(current_user)
+
+
+@router.post("/unlock", response_model=SessionValidationResponse)
+async def unlock_session(
+    request: UnlockRequest,
+    db: Annotated[Any, Depends(get_db)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
+):
+    return await AuthController(db).unlock(current_user, request.password)

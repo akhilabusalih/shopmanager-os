@@ -31,8 +31,20 @@ class AnalyticsRepository:
     def __init__(self, db: Any):
         self._invoices = db["invoices"]
         self._customers = db["customers"]
+        self._products = db["products"]
 
-    async def get_summary(self, start_date: date, end_date: date) -> dict[str, Any]:
+    async def count_low_stock(self, threshold: int) -> int:
+        return await self._products.count_documents({'stock': {'$lte': threshold}})
+
+    async def get_recent_invoices(self, limit: int):
+        projection = {'invoice_no': 1, 'invoice_date': 1, 'customer_name': 1, 'total': 1, 'status': 1}
+        rows = await self._invoices.find({}, projection).sort([('invoice_date', -1), ('created_at', -1)]).limit(limit).to_list(length=limit)
+        return [{**row, 'id': str(row['_id']), 'total': _to_float(row['total'])} for row in rows]
+
+    async def count_customers(self):
+        return await self._customers.count_documents({})
+
+    async def get_summary(self, start_date: date, end_date: date, customer_count: int | None = None) -> dict[str, Any]:
         start_dt, end_dt = _date_bounds(start_date, end_date)
         pipeline = [
             {
@@ -46,7 +58,6 @@ class AnalyticsRepository:
                     "_id": None,
                     "total_revenue": {"$sum": "$total"},
                     "total_invoices": {"$sum": 1},
-                    "customer_ids": {"$addToSet": "$customer_id"},
                     "total_cgst": {"$sum": "$cgst"},
                     "total_sgst": {"$sum": "$sgst"},
                     "total_igst": {"$sum": "$igst"},
@@ -59,7 +70,7 @@ class AnalyticsRepository:
             return {
                 "total_revenue": 0.0,
                 "total_invoices": 0,
-                "customer_count": await self._customers.count_documents({}),
+                "customer_count": customer_count if customer_count is not None else await self.count_customers(),
                 "average_invoice_value": 0.0,
                 "total_gst_collected": 0.0,
             }
@@ -67,7 +78,6 @@ class AnalyticsRepository:
         row = rows[0]
         total_revenue = _to_float(row.get("total_revenue"))
         total_invoices = int(row.get("total_invoices", 0))
-        customer_ids = [cid for cid in row.get("customer_ids", []) if cid is not None]
         total_gst = (
             _to_float(row.get("total_cgst"))
             + _to_float(row.get("total_sgst"))
@@ -76,7 +86,7 @@ class AnalyticsRepository:
         return {
             "total_revenue": round(total_revenue, 2),
             "total_invoices": total_invoices,
-            "customer_count": await self._customers.count_documents({}),
+            "customer_count": customer_count if customer_count is not None else await self.count_customers(),
             "average_invoice_value": round(total_revenue / total_invoices, 2) if total_invoices > 0 else 0.0,
             "total_gst_collected": round(total_gst, 2),
         }

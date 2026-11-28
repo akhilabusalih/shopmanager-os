@@ -210,6 +210,10 @@ async def init_db_indexes(db: AsyncDatabase | None = None) -> dict[str, list[str
     ]
     created_indexes["users"] = await database["users"].create_indexes(users_indexes)
 
+    created_indexes["auth_sessions"] = await database["auth_sessions"].create_indexes([
+        IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0, name="idx_auth_sessions_expiry"),
+    ])
+
     # 2. password_reset_tokens
     tokens_indexes = [
         IndexModel([("token_hash", ASCENDING)], unique=True, name="idx_reset_tokens_hash_unique"),

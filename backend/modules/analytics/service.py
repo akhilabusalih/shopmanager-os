@@ -3,6 +3,7 @@ ShopManager OS — Analytics Service (MongoDB)
 """
 
 from datetime import date, timedelta
+import asyncio
 from typing import Any, Tuple
 
 from backend.modules.analytics.dto import (
@@ -18,6 +19,20 @@ from backend.modules.analytics.repository import AnalyticsRepository
 class AnalyticsService:
     def __init__(self, db: Any):
         self.repository = AnalyticsRepository(db)
+        self.db = db
+
+    async def get_dashboard(self):
+        from backend.modules.analytics.dto import DashboardResponse
+        from backend.modules.settings.service import SettingsService
+        configured, customer_count = await asyncio.gather(SettingsService(self.db).get_settings(), self.repository.count_customers())
+        settings = configured.settings
+        threshold = settings['productDefaults']['lowStockThreshold']
+        today, all_time, low, recent = await asyncio.gather(
+            self.get_summary('today', customer_count), self.get_summary('all', customer_count),
+            self.repository.count_low_stock(threshold), self.repository.get_recent_invoices(8))
+        shop = {key: settings['shop'][key] for key in ('businessName', 'ownerName')}
+        return DashboardResponse(shop=shop, today=today, all_time=all_time, low_stock_count=low,
+                                 recent_invoices=recent)
 
     def _get_date_range(self, period: str) -> Tuple[date, date]:
         from datetime import datetime, timezone, timedelta
@@ -34,9 +49,9 @@ class AnalyticsService:
             return date(2000, 1, 1), today
         return today.replace(day=1), today
 
-    async def get_summary(self, period: str) -> AnalyticsSummaryResponse:
+    async def get_summary(self, period: str, customer_count: int | None = None) -> AnalyticsSummaryResponse:
         start_date, end_date = self._get_date_range(period)
-        data = await self.repository.get_summary(start_date, end_date)
+        data = await self.repository.get_summary(start_date, end_date, customer_count)
         return AnalyticsSummaryResponse(**data)
 
     async def get_sales_trend(self, period: str) -> list[SalesTrendItem]:

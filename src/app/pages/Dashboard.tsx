@@ -1,3 +1,5 @@
+import { session } from "../../lib/sessionStore";
+import { recordStartupPhase } from "../../lib/startup";
 import { toast } from "sonner";
 import { useNavigate } from "react-router";
 import {
@@ -20,9 +22,9 @@ import {
   PowerOff,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PowerDialog } from "../components/PowerDialog";
-import { fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
+import { fetchApi } from "../../lib/api";
 
 type RecentInvoice = {
   id: string;
@@ -113,8 +115,12 @@ export function Dashboard() {
   const [stats, setStats] = useState<QuickStat[]>([]);
   const [lowStockCount, setLowStockCount] = useState(0);
   const [showPower, setShowPower] = useState(false);
-  const [shopData, setShopData] = useState<any>({});
-  const [isOffline, setIsOffline] = useState(false);
+  const [shopData, setShopData] = useState<any>(() => session.getSnapshot().settings || {});
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const requestRef = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  const started = useRef(performance.now());
   const shopName = shopData.shop?.businessName || shopData.shopName || "ShopManager OS";
   const ownerName = shopData.shop?.ownerName || shopData.ownerName || "Administrator";
 
@@ -124,32 +130,40 @@ export function Dashboard() {
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => {
-
-    Promise.all([
-      fetchApi("/analytics/summary?period=today"),
-      fetchApi("/analytics/summary?period=all"),
-      fetchApi("/invoices?page=1&per_page=8"),
-      fetchApi("/products?per_page=100"),
-      fetchApi("/settings"),
-    ]).then(([today, all, invoicePage, productPage, settings]) => {
-      const products = listItems(productPage);
-      setShopData(settings.settings || {});
-      setRecentInvoices((invoicePage.items || []).map((inv: any) => ({
-        id: inv.id, invoiceNo: inv.invoice_no, customer: inv.customer_name || "Walk-In",
-        date: inv.invoice_date, amount: inv.total, status: inv.status,
-      })));
-      const low = products.filter((p: any) => (p.stock ?? 0) <= (settings.settings?.productDefaults?.lowStockThreshold ?? 10)).length;
+  const load = useCallback(async () => {
+    started.current = performance.now();
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setIsLoading(true); setLoadError("");
+    try {
+      const result = await fetchApi("/analytics/dashboard", {signal: controller.signal, timeoutMs: 10000});
+      if (!mounted.current || controller.signal.aborted) return;
+      const {today, all_time: all, low_stock_count: low, recent_invoices: invoices} = result;
+      setShopData({shop: result.shop});
+      setRecentInvoices(invoices.map((inv: any) => ({id: inv.id, invoiceNo: inv.invoice_no,
+        customer: inv.customer_name || "Walk-In", date: inv.invoice_date, amount: inv.total, status: inv.status})));
       setLowStockCount(low);
       setStats([
-        { label: "Today's Sales", value: `₹${today.total_revenue.toLocaleString("en-IN")}`, sub: `${today.total_invoices} invoice${today.total_invoices !== 1 ? "s" : ""}`, icon: TrendingUp, color: "text-emerald-600" },
-        { label: "Total Revenue", value: `₹${all.total_revenue.toLocaleString("en-IN")}`, sub: `${all.total_invoices} invoices total`, icon: Receipt, color: "text-blue-600" },
-        { label: "Customers", value: String(all.customer_count), sub: "in database", icon: Users, color: "text-indigo-600" },
-        { label: "Low Stock", value: String(low), sub: low > 0 ? "items need attention" : "All stocked up", icon: AlertTriangle, color: low > 0 ? "text-amber-600" : "text-slate-400" },
+        {label: "Today's Sales", value: `₹${today.total_revenue.toLocaleString("en-IN")}`, sub: `${today.total_invoices} invoices`, icon: TrendingUp, color: "text-emerald-600"},
+        {label: "Total Revenue", value: `₹${all.total_revenue.toLocaleString("en-IN")}`, sub: `${all.total_invoices} invoices total`, icon: Receipt, color: "text-blue-600"},
+        {label: "Customers", value: String(all.customer_count), sub: "in database", icon: Users, color: "text-indigo-600"},
+        {label: "Low Stock", value: String(low), sub: low > 0 ? "items need attention" : "All stocked up", icon: AlertTriangle, color: low > 0 ? "text-amber-600" : "text-slate-400"},
       ]);
-      setIsOffline(false);
-    }).catch(e => { setIsOffline(true); toast.error(e.message); });
+    } catch (error: any) {
+      if (mounted.current && !controller.signal.aborted) setLoadError(error.message || "Unable to load dashboard data.");
+    } finally {
+      if (mounted.current && !controller.signal.aborted) setIsLoading(false);
+    }
   }, []);
+  useEffect(() => {
+    mounted.current = true;
+    load();
+    return () => { mounted.current = false; requestRef.current?.abort(); };
+  }, [load]);
+  useLayoutEffect(() => {
+    if (!isLoading && !loadError) recordStartupPhase("dashboard-data", started.current);
+  }, [isLoading, loadError]);
 
   const dateStr = now.toLocaleDateString("en-IN", {
     weekday: "long",
@@ -214,7 +228,7 @@ export function Dashboard() {
         </div>
       </header>
 
-      {isOffline && <div className="px-6 py-2 text-xs font-semibold text-amber-700 bg-amber-50 border-b border-amber-200">Offline Mode – Showing Cached Data</div>}
+      {loadError && <div role="alert" className="px-6 py-3 text-sm text-amber-800 bg-amber-50 border-b border-amber-200">{loadError}<button onClick={load} className="ml-3 font-semibold underline">Retry dashboard</button></div>}
 
       {showPower && <PowerDialog onClose={() => setShowPower(false)} />}
 
@@ -232,8 +246,10 @@ export function Dashboard() {
           </div>
 
           {/* Quick Stats Row */}
-          <div className="grid grid-cols-4 gap-3 mb-6">
-            {stats.map((stat, i) => (
+          {isLoading && <div role="status" className="mb-4 text-sm text-slate-500">Loading sales summary and recent invoices…</div>}
+          <div className="grid grid-cols-4 gap-3 mb-6" aria-busy={isLoading}>
+            {isLoading && [0,1,2,3].map(i => <div key={i} aria-hidden="true" className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse"/>)}
+            {!isLoading && !loadError && stats.map((stat, i) => (
               <motion.div
                 key={stat.label}
                 initial={{ opacity: 0, y: 12 }}
@@ -340,7 +356,7 @@ export function Dashboard() {
           </div>
 
           <div className="flex-1 overflow-y-auto">
-            {recentInvoices.length > 0 ? (
+            {isLoading ? <p className="p-6 text-sm text-slate-500">Loading recent invoices…</p> : loadError ? <p className="p-6 text-sm text-slate-500">Recent invoices are unavailable. Retry dashboard to load them.</p> : recentInvoices.length > 0 ? (
               <div>
                 {/* Table header */}
                 <div className="grid grid-cols-[1fr_auto] gap-3 px-5 py-2.5 bg-slate-50 border-b border-slate-100">

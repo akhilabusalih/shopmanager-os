@@ -38,6 +38,20 @@ class AuthController:
 
     def __init__(self, session: Any):
         self.service = AuthService(session)
+        self.db = session
+
+    async def bootstrap(self, credentials):
+        from backend.modules.auth.dto import BootstrapResponse, UserResponse
+        from backend.modules.settings.service import SettingsService
+        from backend.shared.middleware.auth_guard import get_current_session
+        if (await self.service.get_setup_status()).needs_setup:
+            return BootstrapResponse(needs_setup=True)
+        if credentials is None:
+            return BootstrapResponse()
+        user = await get_current_session(credentials)
+        settings = None if user.locked else (await SettingsService(self.db).get_settings()).settings
+        return BootstrapResponse(valid=True, locked=user.locked,
+                                 user=UserResponse(id=user.user_id, username=user.username), settings=settings)
 
     async def login(self, request: LoginRequest) -> LoginResponse:
         return await self.service.login(
@@ -46,10 +60,12 @@ class AuthController:
         )
 
     async def validate_session(self, current_user: AuthenticatedUser) -> SessionValidationResponse:
-        return await self.service.validate_session(
+        response = await self.service.validate_session(
             user_id=current_user.user_id,
             token_version=current_user.token_version,
         )
+        response.locked = current_user.locked
+        return response
 
     async def setup(self, request: SetupRequest) -> SetupResponse:
         return await self.service.setup_initial_user(
@@ -71,15 +87,14 @@ class AuthController:
             new_password=request.new_password,
         )
 
-    async def logout(self) -> MessageResponse:
-        """
-        Stateless JWT logout — the client discards the token.
+    async def lock(self, current_user: AuthenticatedUser):
+        return await self.service.lock_session(current_user)
 
-        Note: For 'logout from all devices', call service.invalidate_all_sessions()
-        (which increments token_version). This endpoint performs a standard
-        stateless logout suitable for V1 single-device usage.
-        """
-        return MessageResponse(message="Logged out successfully.")
+    async def unlock(self, current_user: AuthenticatedUser, password: str):
+        return await self.service.unlock_session(current_user, password)
+
+    async def logout(self, current_user: AuthenticatedUser) -> MessageResponse:
+        return await self.service.logout_session(current_user)
 
     async def request_recovery(self, request: RecoveryRequestRequest) -> MessageResponse:
         return await self.service.request_recovery_token(

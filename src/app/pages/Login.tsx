@@ -1,3 +1,4 @@
+import { session } from "../../lib/sessionStore";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Store, User, Lock, Eye, EyeOff, ChevronRight } from "lucide-react";
@@ -41,10 +42,7 @@ export function Login() {
         }
       });
       
-      localStorage.setItem("shopmanager_token", loginRes.access_token);
-      sessionStorage.setItem("shopmanager_username", loginRes.user.username);
-      sessionStorage.removeItem("shopmanager_locked");
-      sessionStorage.setItem("startup_authenticated", "true");
+      session.completeLogin(loginRes);
       navigate("/");
     } catch (err) {
       if (isApiConnectionError(err)) {

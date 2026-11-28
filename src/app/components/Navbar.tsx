@@ -1,3 +1,5 @@
+import { session } from "../../lib/sessionStore";
+import { toast } from "sonner";
 import { useState } from "react";
 import { Search, Bell, Zap, User, Moon, Sun, PowerOff } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -153,7 +155,7 @@ export function Navbar({ onSearchClick }: NavbarProps) {
                     <button className="w-full text-left px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 rounded-lg transition-colors">
                       Preferences
                     </button>
-                    <button className="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50 rounded-lg transition-colors">
+                    <button onClick={() => session.logout().catch(e => toast.error(e.message))} className="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50 rounded-lg transition-colors">
                       Sign Out
                     </button>
                   </div>

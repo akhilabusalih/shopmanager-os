@@ -1,5 +1,6 @@
+import { session } from "../../lib/sessionStore";
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useLocation } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
 import { Store, Lock, PowerOff, X } from "lucide-react";
 
@@ -56,12 +57,12 @@ function ShutdownScreen() {
 
 export function PowerDialog({ onClose }: PowerDialogProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [phase, setPhase] = useState<Phase>("dialog");
 
   // Lock session — go straight to lock screen
   const handleLock = () => {
-    localStorage.removeItem("shopmanager_token");
-    sessionStorage.setItem("shopmanager_locked", "true");
+    session.lock(location.pathname + location.search).catch(console.error);
     onClose();
     navigate("/lock");
   };
@@ -73,8 +74,7 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
   const handleShutdownConfirm = () => {
     setPhase("shutting_down");
     setTimeout(() => {
-      localStorage.removeItem("shopmanager_token");
-      navigate("/login");
+      session.logout().catch(console.error).finally(() => navigate("/login", {replace: true}));
     }, 2600);
   };
 

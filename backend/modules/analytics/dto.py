@@ -2,6 +2,7 @@
 ShopManager OS — Analytics DTOs
 """
 
+from datetime import datetime
 from typing import List
 from pydantic import BaseModel
 
@@ -38,3 +39,20 @@ class GSTSummaryResponse(BaseModel):
     sgst: float
     igst: float
     total_gst: float
+
+
+class RecentInvoiceSummary(BaseModel):
+    id: str
+    invoice_no: str
+    invoice_date: datetime
+    customer_name: str
+    total: float
+    status: str
+
+
+class DashboardResponse(BaseModel):
+    shop: dict
+    today: AnalyticsSummaryResponse
+    all_time: AnalyticsSummaryResponse
+    low_stock_count: int
+    recent_invoices: list[RecentInvoiceSummary]

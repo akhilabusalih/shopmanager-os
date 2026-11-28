@@ -34,3 +34,49 @@ test('reports load every invoice page', async () => {
   assert.equal((await allInvoices()).length, 3);
   assert.equal(calls, 3);
 });
+
+test('incorrect unlock passcode does not trigger session expiry interception', async () => {
+  let token = 'locked-token';
+  const events = [];
+  globalThis.localStorage = {getItem: () => token, setItem: () => {}, removeItem: () => {token = null;}};
+  globalThis.window = {dispatchEvent: event => events.push(event.type)};
+  globalThis.fetch = async () => Response.json({error:'Incorrect passcode'}, {status:403});
+  await assert.rejects(fetchApi('/auth/unlock', {method:'POST', body:{password:'wrong'}}), /Incorrect passcode/);
+  assert.equal(token, 'locked-token');
+  assert.deepEqual(events, []);
+});
+
+test('locked API response requests the lock screen without destroying the token', async () => {
+  let token = 'locked-token';
+  const events = [];
+  globalThis.localStorage = {getItem: () => token, setItem: () => {}, removeItem: () => {token = null;}};
+  globalThis.window = {dispatchEvent: event => events.push(event.type)};
+  globalThis.fetch = async () => Response.json({detail:'Session is locked'}, {status:423});
+  await assert.rejects(fetchApi('/products'), e => e.status === 423);
+  assert.equal(token, 'locked-token');
+  assert.deepEqual(events, ['shopmanager-session-locked']);
+});
+
+test('late 401 from an old token cannot sign out a newer login', async () => {
+  let token = 'old-token', finish;
+  const events = [];
+  globalThis.localStorage = {getItem: () => token, setItem: () => {}, removeItem: () => {token = null;}};
+  globalThis.window = {dispatchEvent: event => events.push(event.type)};
+  globalThis.fetch = () => new Promise(resolve => {finish = resolve;});
+  const pending = fetchApi('/products');
+  token = 'new-token';
+  finish(Response.json({detail:'Expired'}, {status:401}));
+  await assert.rejects(pending);
+  assert.equal(token, 'new-token');
+  assert.deepEqual(events, []);
+});
+
+test('startup timeout aborts the request without discarding the current session', async () => {
+  let token = 'valid-token';
+  globalThis.localStorage = {getItem: () => token, setItem: () => {}, removeItem: () => {token = null;}};
+  globalThis.fetch = async (_url, {signal}) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {once:true});
+  });
+  await assert.rejects(fetchApi('/auth/bootstrap', {timeoutMs:10}), e => e.isConnectionError && /taking too long/.test(e.message));
+  assert.equal(token, 'valid-token');
+});

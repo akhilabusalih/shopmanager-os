@@ -1,0 +1,177 @@
+{
+  "source": "Before-change browser benchmark console output, rounded to 0.1 ms",
+  "api_delay_ms": 250,
+  "runs_per_case": 3,
+  "browser": "Headless installed Microsoft Edge",
+  "note": "First navigation means a new browser context. Reload reuses it; Playwright request routing disables HTTP cache. Dev transform caches are separate from browser caches.",
+  "cases": [
+    {
+      "mode": "development",
+      "font_delay_ms": 0,
+      "navigation": "first",
+      "first_feedback_dom_ms": [
+        1009.7,
+        264.6,
+        201.8
+      ],
+      "fcp_ms": [
+        1884,
+        1116,
+        1056
+      ],
+      "dashboard_data_ms": [
+        2361.6,
+        1627.8,
+        1554.2
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "development",
+      "font_delay_ms": 0,
+      "navigation": "reload",
+      "first_feedback_dom_ms": [
+        122.6,
+        101.1,
+        106.4
+      ],
+      "fcp_ms": [
+        932,
+        908,
+        912
+      ],
+      "dashboard_data_ms": [
+        1450.6,
+        1429.1,
+        1430.3
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "development",
+      "font_delay_ms": 3000,
+      "navigation": "first",
+      "first_feedback_dom_ms": [
+        244.1,
+        162.9,
+        165
+      ],
+      "fcp_ms": [
+        1088,
+        1012,
+        1016
+      ],
+      "dashboard_data_ms": [
+        1594.3,
+        1513.8,
+        1518.7
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "development",
+      "font_delay_ms": 3000,
+      "navigation": "reload",
+      "first_feedback_dom_ms": [
+        90.9,
+        96,
+        93.8
+      ],
+      "fcp_ms": [
+        904,
+        908,
+        900
+      ],
+      "dashboard_data_ms": [
+        1447,
+        1435,
+        1456.4
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "production",
+      "font_delay_ms": 0,
+      "navigation": "first",
+      "first_feedback_dom_ms": [
+        163.4,
+        143.1,
+        95.4
+      ],
+      "fcp_ms": [
+        1140,
+        984,
+        940
+      ],
+      "dashboard_data_ms": [
+        1591.4,
+        1487.9,
+        1423.3
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "production",
+      "font_delay_ms": 0,
+      "navigation": "reload",
+      "first_feedback_dom_ms": [
+        56.5,
+        53.7,
+        66.6
+      ],
+      "fcp_ms": [
+        860,
+        848,
+        876
+      ],
+      "dashboard_data_ms": [
+        1378.6,
+        1393.3,
+        1397.2
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "production",
+      "font_delay_ms": 3000,
+      "navigation": "first",
+      "first_feedback_dom_ms": [
+        3108.1,
+        3081.1,
+        3128.4
+      ],
+      "fcp_ms": [
+        3932,
+        3916,
+        4008
+      ],
+      "dashboard_data_ms": [
+        4428.3,
+        4422.9,
+        4509.1
+      ],
+      "api_requests": 8
+    },
+    {
+      "mode": "production",
+      "font_delay_ms": 3000,
+      "navigation": "reload",
+      "first_feedback_dom_ms": [
+        3058,
+        3068.8,
+        3062
+      ],
+      "fcp_ms": [
+        3856,
+        3892,
+        3852
+      ],
+      "dashboard_data_ms": [
+        4398.1,
+        4419.7,
+        4396.8
+      ],
+      "api_requests": 8
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import { createBrowserRouter } from "react-router";
 import { Root } from "./Root";
+import { StartupScreen, StartupRouteError } from "./components/StartupScreen";
 
 
 
@@ -16,6 +17,8 @@ export const router = createBrowserRouter([
   {
     path: "/",
     Component: Root,
+    HydrateFallback: StartupScreen,
+    ErrorBoundary: StartupRouteError,
     children: [
       { index: true, lazy: async () => ({ Component: (await import("./pages/Dashboard")).Dashboard }) },
       { path: "login", lazy: async () => ({ Component: (await import("./pages/Login")).Login }) },

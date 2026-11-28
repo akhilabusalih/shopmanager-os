@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router";
 import { Store, Lock, Eye, EyeOff, ChevronRight } from "lucide-react";
 import { motion } from "motion/react";
-import { fetchApi } from "../../lib/api";
+import { session } from "../../lib/sessionStore";
 
 export function LockScreen() {
   const navigate = useNavigate();
@@ -10,33 +10,20 @@ export function LockScreen() {
   const [loading, setLoading] = useState(false);
   const [passcode, setPasscode] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [username, setUsername] = useState("admin");
-
-  useEffect(() => {
-    setUsername(sessionStorage.getItem("shopmanager_username") || "admin");
-  }, []);
+  const {username} = useSyncExternalStore(session.subscribe, session.getSnapshot);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     setErrorMsg("");
     
     try {
-      // Re-authenticate to unlock
-      const loginRes = await fetchApi("/auth/login", {
-        method: "POST",
-        body: {
-          username: username,
-          password: passcode
-        }
-      });
-      
-      // Update token in case it was refreshed
-      localStorage.setItem("shopmanager_token", loginRes.access_token);
-      sessionStorage.removeItem("shopmanager_locked");
-      navigate("/");
-    } catch (err) {
-      setErrorMsg("Incorrect password. Please try again.");
+      const destination = await session.unlock(passcode);
+      navigate(destination, {replace: true});
+    } catch (err: any) {
+      setErrorMsg(err.message || "Unable to unlock. Please try again.");
+      setPasscode("");
     } finally {
       setLoading(false);
     }
@@ -93,7 +80,7 @@ export function LockScreen() {
 
           <form onSubmit={handleUnlock} className="space-y-4">
             {errorMsg && (
-              <div className="p-2 bg-red-500/20 text-red-200 text-xs rounded-lg border border-red-500/30">
+              <div role="alert" className="p-2 bg-red-500/20 text-red-200 text-xs rounded-lg border border-red-500/30">
                 {errorMsg}
               </div>
             )}
@@ -142,8 +129,7 @@ export function LockScreen() {
              <button 
                type="button"
                onClick={() => {
-                 localStorage.removeItem("shopmanager_token");
-                 navigate("/login");
+                 session.logout().catch(console.error).finally(() => navigate("/login", {replace: true}));
                }}
                className="text-xs text-slate-400 hover:text-white transition-colors"
              >

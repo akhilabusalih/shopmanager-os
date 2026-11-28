@@ -144,27 +144,16 @@ class AuthService:
     # Login
     # ------------------------------------------------------------------
 
-    async def login(self, username: str, password: str) -> LoginResponse:
-        """
-        Authenticate an operator and return a JWT access token.
+    async def _verify_credentials(self, username: str, password: str):
+        """Verify credentials with the shared failed-attempt and lockout policy.
 
-        Steps:
-            1. Lookup by username_lower.
-            2. Check lockout status.
-            3. Verify bcrypt password.
-            4. On failure: increment failed_login_attempts; apply lockout at threshold.
-            5. On success: reset counters, record last_login_at, issue JWT.
-
-        @param username: Already-normalised (lowercased) username.
-        @param password: Plain-text password.
-        @returns LoginResponse: JWT token + user info.
-        @raises InvalidCredentialsException: On any credential failure (generic).
-        @raises AuthException: If the account is locked (409).
+        Returns the operator without issuing or extending any session. Both login
+        and unlock use this path, so incorrect passcodes cannot bypass rate limits.
         """
         user = await self.repo.find_by_username(username)
 
         # --- Generic failure path: user not found ---
-        if not user:
+        if not user or not user.is_active:
             logger.warning("Login failed: username_lower=%r not found", username)
             await self._record_auth_failure(
                 message="Login failed: invalid credentials",
@@ -195,10 +184,14 @@ class AuthService:
             )
 
         # --- Password verification ---
-        password_matches = bcrypt.checkpw(
-            password.encode("utf-8"),
-            user.password_hash.encode("utf-8"),
-        )
+        try:
+            password_matches = bcrypt.checkpw(
+                password.encode("utf-8"),
+                user.password_hash.encode("utf-8"),
+            )
+        except ValueError:
+            # Unsupported input lengths are failed passcodes, not server errors.
+            password_matches = False
 
         if not password_matches:
             # Determine if threshold crossed → apply lockout
@@ -229,6 +222,10 @@ class AuthService:
 
         # --- Success: reset counters, issue token ---
         await self.repo.record_login_success(user.id)
+        return user
+
+    async def login(self, username: str, password: str) -> LoginResponse:
+        user = await self._verify_credentials(username, password)
         access_token = self._create_access_token(user.id, user.username, user.token_version)
         logger.info("Login successful: username=%r, user_id=%s", user.username, user.id)
 
@@ -237,6 +234,31 @@ class AuthService:
             token_type="bearer",
             user=_user_to_response(user),
         )
+
+    async def lock_session(self, current_user):
+        from backend.modules.auth.session_repository import SessionRepository
+        await SessionRepository(self._db).set_state(current_user.session_id, "locked", current_user.expires_at)
+        return MessageResponse(message="Session locked.")
+
+    async def unlock_session(self, current_user, password: str):
+        from backend.modules.auth.session_repository import SessionRepository
+        from backend.shared.exceptions.app_exceptions import InvalidTokenException, TokenExpiredException
+        try:
+            user = await self._verify_credentials(current_user.username, password)
+        except InvalidCredentialsException as exc:
+            # Wrong passcode is not an expired/revoked bearer token: keep the lock.
+            raise AuthException(user_message="Incorrect passcode. Please try again.", status_code=403) from exc
+        if datetime.now(timezone.utc).timestamp() >= current_user.expires_at:
+            raise TokenExpiredException()
+        if user.id != current_user.user_id or user.token_version != current_user.token_version:
+            raise InvalidTokenException()
+        await SessionRepository(self._db).unlock(current_user.session_id)
+        return SessionValidationResponse(valid=True, locked=False, user=_user_to_response(user))
+
+    async def logout_session(self, current_user):
+        from backend.modules.auth.session_repository import SessionRepository
+        await SessionRepository(self._db).set_state(current_user.session_id, "revoked", current_user.expires_at)
+        return MessageResponse(message="Logged out successfully.")
 
     # ------------------------------------------------------------------
     # Session Validation
@@ -562,6 +584,7 @@ class AuthService:
         expire = now + timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS)
 
         payload = {
+            "jti": secrets.token_hex(16),
             "sub": user_id,
             "username": username,
             "tv": token_version,

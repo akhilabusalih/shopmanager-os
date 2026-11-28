@@ -2,6 +2,8 @@
 
 Audit numbers refer to the 49 findings in the conversation. Changes are implementations, not a claim that physical devices or production deployment have been certified.
 
+The subsequent lock/unlock correction supersedes the original token-deletion approach in issue 30. See [SESSION_LOCK_FIX.md](SESSION_LOCK_FIX.md) for the root cause, server-enforced lock state and current regression coverage.
+
 ## Verification
 
 - `python -m pytest -q -p no:cacheprovider`: 55 backend tests passed.

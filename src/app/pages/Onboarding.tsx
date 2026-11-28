@@ -1,7 +1,7 @@
+import { session } from "../../lib/sessionStore";
 import { useState, useRef } from "react";
 import { useNavigate } from "react-router";
 import { AnimatePresence } from "motion/react";
-import { SplashScreen } from "../components/onboarding/SplashScreen";
 import { WelcomeScreen } from "../components/onboarding/WelcomeScreen";
 import { AuthScreen } from "../components/onboarding/AuthScreen";
 import { ShopSetupScreen, type ShopSetupData } from "../components/onboarding/ShopSetupScreen";
@@ -9,7 +9,7 @@ import { LanguageScreen } from "../components/onboarding/LanguageScreen";
 import { PreparingScreen } from "../components/onboarding/PreparingScreen";
 import { fetchApi } from "../../lib/api";
 
-type Step = "splash" | "welcome" | "auth" | "setup" | "language" | "preparing" | "recovery";
+type Step = "welcome" | "auth" | "setup" | "language" | "preparing" | "recovery";
 
 const EMPTY_SHOP: ShopSetupData = {
   shopName: "",
@@ -21,7 +21,7 @@ const EMPTY_SHOP: ShopSetupData = {
 
 export function Onboarding() {
   const navigate = useNavigate();
-  const [step, setStep] = useState<Step>("splash");
+  const [step, setStep] = useState<Step>("welcome");
   const [isNewUser, setIsNewUser] = useState(true);
   const [shopData, setShopData] = useState<ShopSetupData>({ ...EMPTY_SHOP });
   const [language, setLanguage] = useState("English");
@@ -30,12 +30,8 @@ export function Onboarding() {
   const busy = useRef(false);
   const [recoveryKey, setRecoveryKey] = useState("");
   const [setupError, setSetupError] = useState("");
+  const [preparingStatus, setPreparingStatus] = useState("Starting shop setup...");
   const [authCreds, setAuthCreds] = useState({ username: "", password: "" });
-
-  const handleSplashComplete = () => {
-    // Just default to welcome instead of local storage checking
-    setStep("welcome");
-  };
 
   const handleGetStarted = () => {
     setIsNewUser(true);
@@ -74,6 +70,7 @@ export function Onboarding() {
     setSetupError("");
     try {
       if (isNewUser && authCreds.username && authCreds.password && !sessionStorage.getItem("setup_account_created")) {
+        setPreparingStatus("Creating operator account...");
         // 1. Create Admin User & Generate JWT
         const loginRes = await fetchApi("/auth/setup", {
           method: "POST",
@@ -84,12 +81,13 @@ export function Onboarding() {
         });
         
         // Save the JWT
-        localStorage.setItem("shopmanager_token", loginRes.access_token);
+        session.completeLogin(loginRes);
         sessionStorage.setItem("setup_account_created", "true");
         setRecoveryKey(loginRes.recovery_key);
       }
       {
         
+        setPreparingStatus("Saving shop settings...");
         // 2. Save Business Settings
         await fetchApi("/settings", {
           method: "PUT",
@@ -119,9 +117,6 @@ export function Onboarding() {
       {setupError && <div role="alert" className="p-6 bg-red-50">{setupError}<button onClick={handlePreparingComplete} className="ml-4 underline">Retry setup</button></div>}
       {step === "recovery" && <div className="min-h-screen flex items-center justify-center"><div className="p-8 max-w-lg bg-white border rounded-xl"><h1>Save your recovery key</h1><p>This key lets you reset a forgotten password. Store it somewhere safe.</p><pre className="my-6 p-4 bg-slate-100 select-all">{recoveryKey || "Account already created. Use your saved recovery key."}</pre><button onClick={() => navigate("/", {replace: true})} className="px-4 py-2 bg-blue-600 text-white rounded">I have saved my key — open shop</button></div></div>}
       <AnimatePresence mode="wait">
-        {step === "splash" && (
-          <SplashScreen key="splash" onComplete={handleSplashComplete} />
-        )}
         {step === "welcome" && (
           <WelcomeScreen
             key="welcome"
@@ -147,7 +142,7 @@ export function Onboarding() {
           />
         )}
         {step === "preparing" && (
-          <PreparingScreen key="preparing" onComplete={handlePreparingComplete} />
+          <PreparingScreen key="preparing" status={preparingStatus} onComplete={handlePreparingComplete} />
         )}
       </AnimatePresence>
     </div>

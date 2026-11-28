@@ -19,7 +19,31 @@ export function isApiConnectionError(err: unknown): boolean {
   return err instanceof ApiError && err.isConnectionError;
 }
 
-export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any } = {}) {
+export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any; timeoutMs?: number } = {}) {
+  const {timeoutMs, ...requestOptions} = options;
+  const controller = timeoutMs ? new AbortController() : null;
+  const abort = () => controller?.abort();
+  if (options.signal?.aborted) abort();
+  options.signal?.addEventListener("abort", abort, {once: true});
+  const timer = timeoutMs ? setTimeout(abort, timeoutMs) : null;
+  const started = performance.now();
+  try {
+    return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal});
+  } catch (error) {
+    if (controller?.signal.aborted && !options.signal?.aborted) {
+      throw new ApiError(0, "The server is taking too long to respond. Please retry.", undefined, true);
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abort);
+    if (["/auth/bootstrap", "/analytics/dashboard"].includes(endpoint)) {
+      performance.measure(`shopmanager:${endpoint}`, {start: started, end: performance.now()});
+    }
+  }
+}
+
+async function performRequest(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any }) {
   const token = localStorage.getItem("shopmanager_token");
 
   const headers = new Headers(options.headers || {});
@@ -76,11 +100,14 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
     }
 
     // If we get a 401 Unauthorized, clear the stale token
-    if (response.status === 401) {
+    if (response.status === 401 && token === localStorage.getItem("shopmanager_token") && !["/auth/login", "/auth/recovery/request", "/auth/recovery/reset"].includes(endpoint)) {
       localStorage.removeItem("shopmanager_token");
       window.dispatchEvent(new Event("shopmanager-auth-expired"));
     }
 
+    if (response.status === 423 && token === localStorage.getItem("shopmanager_token")) {
+      window.dispatchEvent(new Event("shopmanager-session-locked"));
+    }
     throw new ApiError(response.status, errorMessage, errorData, isProxyDown);
   }
 
@@ -90,7 +117,7 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   }
 
   const result = await response.json();
-  if (endpoint === "/settings" && result?.settings) {
+  if (["/settings", "/auth/bootstrap"].includes(endpoint) && result?.settings && token === localStorage.getItem("shopmanager_token")) {
     localStorage.setItem("shopmanager_settings", JSON.stringify(result.settings));
     window.dispatchEvent(new Event("shopmanager-settings"));
   }
