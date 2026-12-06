@@ -91,8 +91,9 @@ export function Sidebar() {
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ delay: index * 0.04 }}
                 onClick={() => navigate(item.path)}
+                aria-current={active ? "page" : undefined}
                 title={!showLabel ? item.label : undefined}
-                className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg transition-all group relative overflow-hidden ${
+                className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg group relative overflow-hidden ${
                   active
                     ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm shadow-blue-500/30"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
@@ -121,8 +122,9 @@ export function Sidebar() {
       <div className="p-2">
         <button
           onClick={() => navigate("/settings")}
+          aria-current={location.pathname === "/settings" ? "page" : undefined}
           title={!showLabel ? "Settings" : undefined}
-          className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg transition-all ${
+          className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg ${
             location.pathname === "/settings"
               ? "bg-slate-900 text-white"
               : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"

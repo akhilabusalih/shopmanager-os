@@ -1,6 +1,5 @@
 import { session } from "../../lib/sessionStore";
 import { recordStartupPhase } from "../../lib/startup";
-import { toast } from "sonner";
 import { useNavigate } from "react-router";
 import {
   Users,
@@ -9,8 +8,6 @@ import {
   History,
   Settings,
   Store,
-  Bell,
-  Search,
   ChevronRight,
   Clock,
   TrendingUp,
@@ -18,12 +15,8 @@ import {
   BarChart3,
   AlertTriangle,
   Plus,
-  Zap,
-  PowerOff,
 } from "lucide-react";
-import { motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { PowerDialog } from "../components/PowerDialog";
 import { fetchApi } from "../../lib/api";
 
 type RecentInvoice = {
@@ -114,7 +107,6 @@ export function Dashboard() {
   const [recentInvoices, setRecentInvoices] = useState<RecentInvoice[]>([]);
   const [stats, setStats] = useState<QuickStat[]>([]);
   const [lowStockCount, setLowStockCount] = useState(0);
-  const [showPower, setShowPower] = useState(false);
   const [shopData, setShopData] = useState<any>(() => session.getSnapshot().settings || {});
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -174,274 +166,206 @@ export function Dashboard() {
   const timeStr = now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
 
   return (
-    <div
-      className="h-full flex flex-col bg-slate-100 overflow-hidden"
-      style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif" }}
-    >
-      {/* ── Top Header Bar ─────────────────────────────────── */}
-      <header className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0">
-        {/* Logo + Shop Name */}
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shadow-sm">
-            <Store className="w-4 h-4 text-white" />
+    <div className="@container space-y-5 px-3 py-5 sm:px-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-700">
+            <Store className="h-4 w-4 shrink-0 text-blue-600" />
+            <span className="break-words">{shopName}</span>
           </div>
-          <div>
-            <span className="text-slate-900 text-sm" style={{ fontWeight: 700 }}>
-              {shopName}
-            </span>
-          </div>
+          <h1 className="break-words text-xl font-bold text-slate-900">
+            {getHour()}, {ownerName.split(" ")[0]}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Here's an overview of your business today.</p>
         </div>
 
-        {/* Date & Time */}
-        <div className="flex items-center gap-1.5 text-slate-500 text-sm">
-          <Clock className="w-4 h-4" />
-          <span>{dateStr}</span>
-          <span className="mx-1 text-slate-300">·</span>
-          <span className="text-slate-700" style={{ fontWeight: 600 }}>{timeStr}</span>
-        </div>
-
-        {/* Right actions */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => navigate("/billing")}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            New Invoice
-          </button>
-
-          <div className="w-8 h-8 bg-slate-200 rounded-full flex items-center justify-center">
-            <span className="text-slate-600 text-xs font-bold">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
+            <Clock className="h-4 w-4 shrink-0" />
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{dateStr}</span>
+              <span className="font-semibold whitespace-nowrap text-slate-700">{timeStr}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-700">
               {ownerName.charAt(0).toUpperCase()}
-            </span>
+            </div>
+            <button
+              onClick={() => navigate("/billing")}
+              className="flex min-w-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+            >
+              <Plus className="h-4 w-4 shrink-0" />
+              New Invoice
+            </button>
           </div>
-
-          <motion.button
-            whileHover={{ scale: 1.08 }}
-            whileTap={{ scale: 0.92 }}
-            onClick={() => setShowPower(true)}
-            title="Power"
-            className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-red-50 transition-colors group"
-          >
-            <PowerOff className="w-4 h-4 text-slate-400 group-hover:text-red-500 transition-colors" />
-          </motion.button>
         </div>
-      </header>
+      </div>
 
-      {loadError && <div role="alert" className="px-6 py-3 text-sm text-amber-800 bg-amber-50 border-b border-amber-200">{loadError}<button onClick={load} className="ml-3 font-semibold underline">Retry dashboard</button></div>}
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {loadError}
+          <button onClick={load} className="ml-3 font-semibold underline">Retry dashboard</button>
+        </div>
+      )}
 
-      {showPower && <PowerDialog onClose={() => setShowPower(false)} />}
-
-      {/* ── Main Content ────────────────────────────────────── */}
-      <div className="flex-1 flex min-h-0 gap-0">
-
-        {/* Left — Module Tiles + Stats */}
-        <div className="flex-1 overflow-y-auto p-6">
-          {/* Greeting */}
-          <div className="mb-6">
-            <h1 className="text-slate-900 mb-0.5" style={{ fontSize: "20px", fontWeight: 700 }}>
-              {getHour()}, {ownerName.split(" ")[0]}
-            </h1>
-            <p className="text-slate-500 text-sm">Here's an overview of your business today.</p>
+      {isLoading && <div role="status" className="text-sm text-slate-500 dark:text-slate-400">Loading sales summary and recent invoices…</div>}
+      <div className="grid grid-cols-1 gap-3 empty:hidden @sm:grid-cols-2 @2xl:grid-cols-4" aria-busy={isLoading}>
+        {isLoading && [0, 1, 2, 3].map(i => (
+          <div key={i} aria-hidden="true" className="h-24 rounded-xl border border-slate-200 bg-white shadow-sm motion-safe:animate-pulse" />
+        ))}
+        {!isLoading && !loadError && stats.map(stat => (
+          <div key={stat.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+            <div className="mb-1 flex items-start justify-between gap-2">
+              <span className="text-xs text-slate-500 dark:text-slate-400">{stat.label}</span>
+              <stat.icon className={`h-4 w-4 shrink-0 ${stat.color}`} />
+            </div>
+            <p className="mb-0.5 break-words text-lg font-bold text-slate-900">{stat.value}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{stat.sub}</p>
           </div>
+        ))}
+      </div>
 
-          {/* Quick Stats Row */}
-          {isLoading && <div role="status" className="mb-4 text-sm text-slate-500">Loading sales summary and recent invoices…</div>}
-          <div className="grid grid-cols-4 gap-3 mb-6" aria-busy={isLoading}>
-            {isLoading && [0,1,2,3].map(i => <div key={i} aria-hidden="true" className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse"/>)}
-            {!isLoading && !loadError && stats.map((stat, i) => (
-              <motion.div
-                key={stat.label}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.06 }}
-                className="bg-white rounded-xl border border-slate-200 px-4 py-3"
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-slate-500 text-xs">{stat.label}</span>
-                  <stat.icon className={`w-4 h-4 ${stat.color}`} />
-                </div>
-                <p className="text-slate-900 mb-0.5" style={{ fontSize: "18px", fontWeight: 700 }}>
-                  {stat.value}
-                </p>
-                <p className="text-slate-400 text-xs">{stat.sub}</p>
-              </motion.div>
-            ))}
-          </div>
-
-          {/* Module Grid */}
-          <div className="mb-4">
-            <h2 className="text-slate-700 text-xs font-semibold uppercase tracking-widest mb-3">
-              Modules
-            </h2>
-            <div className="grid grid-cols-3 gap-3">
-              {MODULES.map((mod, i) => (
-                <motion.button
+      <div className="grid items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="@container space-y-5">
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-slate-900">Modules</h2>
+            <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2 @xl:grid-cols-3">
+              {MODULES.map(mod => (
+                <button
                   key={mod.id}
-                  initial={{ opacity: 0, scale: 0.97 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.1 + i * 0.07 }}
-                  whileHover={{ y: -2, boxShadow: "0 8px 24px rgba(0,0,0,0.10)" }}
-                  whileTap={{ scale: 0.98 }}
                   onClick={() => navigate(mod.path)}
-                  className={`relative text-left bg-white border rounded-xl p-5 cursor-pointer transition-all group ${
-                    mod.primary
-                      ? "border-blue-200 ring-1 ring-blue-100"
-                      : "border-slate-200"
-                  }`}
+                  className={`group flex min-w-0 flex-col gap-3 rounded-xl border bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-300 ${mod.primary ? "border-blue-200 ring-1 ring-blue-100" : "border-slate-200"}`}
                 >
-                  {mod.primary && (
-                    <div className="absolute top-3 right-3">
-                      <span className="px-1.5 py-0.5 bg-blue-100 text-blue-600 text-[10px] font-semibold rounded uppercase tracking-wide">
+                  <div className="flex w-full flex-wrap items-start justify-between gap-2">
+                    <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${mod.iconBg}`}>
+                      <mod.icon className={`h-5 w-5 ${mod.color.split(" ")[1]}`} />
+                    </div>
+                    {mod.primary && (
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-600 uppercase">
                         Primary
                       </span>
+                    )}
+                  </div>
+                  <div className="flex w-full min-w-0 items-start gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="mb-1 text-sm font-semibold text-slate-900">{mod.label}</p>
+                      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">{mod.description}</p>
                     </div>
-                  )}
-                  <div className={`w-11 h-11 rounded-xl flex items-center justify-center mb-4 ${mod.iconBg}`}>
-                    <mod.icon className={`w-5 h-5 ${mod.color.split(" ")[1]}`} />
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-blue-600" />
                   </div>
-                  <p className="text-slate-900 mb-1" style={{ fontWeight: 600, fontSize: "14px" }}>
-                    {mod.label}
-                  </p>
-                  <p className="text-slate-500 text-xs leading-relaxed">
-                    {mod.description}
-                  </p>
-                  <div className="absolute right-4 bottom-4 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <ChevronRight className="w-4 h-4 text-slate-400" />
-                  </div>
-                </motion.button>
+                </button>
               ))}
             </div>
-          </div>
+          </section>
 
-          {/* Quick Actions row */}
-          <div>
-            <h2 className="text-slate-700 text-xs font-semibold uppercase tracking-widest mb-3">
-              Quick Actions
-            </h2>
-            <div className="flex gap-2">
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-slate-900">Quick Actions</h2>
+            <div className="flex flex-wrap gap-2">
               {[
-                { label: "New Invoice", icon: Receipt, path: "/billing", color: "bg-blue-600 text-white" },
-                { label: "Add Customer", icon: Users, path: "/customers", color: "bg-white text-slate-700 border border-slate-200" },
-                { label: "Add Product", icon: Package, path: "/products", color: "bg-white text-slate-700 border border-slate-200" },
-              ].map((action) => (
-                <motion.button
+                { label: "New Invoice", icon: Receipt, path: "/billing", color: "bg-blue-600 text-white hover:bg-blue-700" },
+                { label: "Add Customer", icon: Users, path: "/customers", color: "bg-white text-slate-700 border border-slate-200 hover:border-blue-300" },
+                { label: "Add Product", icon: Package, path: "/products", color: "bg-white text-slate-700 border border-slate-200 hover:border-blue-300" },
+              ].map(action => (
+                <button
                   key={action.label}
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
                   onClick={() => navigate(action.path)}
-                  className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${action.color}`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${action.color}`}
                 >
-                  <action.icon className="w-4 h-4" />
+                  <action.icon className="h-4 w-4 shrink-0" />
                   {action.label}
-                </motion.button>
+                </button>
               ))}
             </div>
-          </div>
+          </section>
         </div>
 
-        {/* Right — Recent Invoices Panel */}
-        <div className="w-80 shrink-0 bg-white border-l border-slate-200 flex flex-col overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
             <div>
-              <h2 className="text-slate-900 text-sm" style={{ fontWeight: 700 }}>Recent Invoices</h2>
-              <p className="text-slate-400 text-xs mt-0.5">Latest billing activity</p>
+              <h2 className="text-sm font-semibold text-slate-900">Recent Invoices</h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Latest billing activity</p>
             </div>
             <button
               onClick={() => navigate("/history")}
-              className="text-blue-600 text-xs font-semibold hover:text-blue-700 transition-colors"
+              className="text-xs font-semibold text-blue-600 transition-colors hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
             >
               View All
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
-            {isLoading ? <p className="p-6 text-sm text-slate-500">Loading recent invoices…</p> : loadError ? <p className="p-6 text-sm text-slate-500">Recent invoices are unavailable. Retry dashboard to load them.</p> : recentInvoices.length > 0 ? (
-              <div>
-                {/* Table header */}
-                <div className="grid grid-cols-[1fr_auto] gap-3 px-5 py-2.5 bg-slate-50 border-b border-slate-100">
-                  <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wide">
-                    Invoice / Customer
-                  </span>
-                  <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wide text-right">
-                    Amount
-                  </span>
-                </div>
-                {recentInvoices.map((inv, i) => (
-                  <motion.div
-                    key={inv.id}
-                    initial={{ opacity: 0, x: 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.2 + i * 0.05 }}
-                    className="grid grid-cols-[1fr_auto] gap-3 items-start px-5 py-3.5 border-b border-slate-100 hover:bg-slate-50 cursor-pointer transition-colors group"
-                    onClick={() => navigate("/history")}
-                  >
-                    <div>
-                      <p className="text-slate-800 text-xs" style={{ fontWeight: 600 }}>
-                        {inv.invoiceNo}
-                      </p>
-                      <p className="text-slate-500 text-xs mt-0.5 truncate">{inv.customer}</p>
-                      {inv.date && (
-                        <p className="text-slate-400 text-[10px] mt-0.5">
-                          {new Date(inv.date).toLocaleDateString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                          })}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right">
-                      <p className="text-slate-900 text-xs" style={{ fontWeight: 600 }}>
-                        ₹{inv.amount.toLocaleString("en-IN")}
-                      </p>
-                      <span
-                        className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
-                          inv.status === "Paid"
-                            ? "bg-emerald-50 text-emerald-600"
-                            : inv.status === "Draft"
-                            ? "bg-slate-100 text-slate-500"
-                            : "bg-amber-50 text-amber-600"
-                        }`}
-                      >
-                        {inv.status}
-                      </span>
-                    </div>
-                  </motion.div>
-                ))}
+          {isLoading ? <p className="p-4 text-sm text-slate-500 dark:text-slate-400">Loading recent invoices…</p> : loadError ? <p className="p-4 text-sm text-slate-500 dark:text-slate-400">Recent invoices are unavailable. Retry dashboard to load them.</p> : recentInvoices.length > 0 ? (
+            <div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[10px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                <span>Invoice / Customer</span>
+                <span className="text-right">Amount</span>
               </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full px-6 py-12 text-center">
-                <div className="w-14 h-14 bg-slate-100 rounded-2xl flex items-center justify-center mb-4">
-                  <FileText className="w-7 h-7 text-slate-400" />
-                </div>
-                <p className="text-slate-600 text-sm font-medium mb-1">No invoices yet</p>
-                <p className="text-slate-400 text-xs mb-4">Start billing to see recent invoices here</p>
-                <button
-                  onClick={() => navigate("/billing")}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors"
+              {recentInvoices.map(inv => (
+                <div
+                  key={inv.id}
+                  className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-2 border-b border-slate-200 px-4 py-3 text-xs transition-colors last:border-b-0 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  onClick={() => navigate("/history")}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Create First Invoice
-                </button>
+                  <div className="min-w-0">
+                    <p className="break-words font-semibold text-slate-900">{inv.invoiceNo}</p>
+                    <p className="mt-0.5 truncate text-slate-500 dark:text-slate-400">{inv.customer}</p>
+                    {inv.date && (
+                      <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        {new Date(inv.date).toLocaleDateString("en-IN", {
+                          day: "numeric",
+                          month: "short",
+                        })}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <p className="mb-1 font-semibold text-slate-900">₹{inv.amount.toLocaleString("en-IN")}</p>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        inv.status === "Paid"
+                          ? "bg-emerald-50 text-emerald-600"
+                          : inv.status === "Draft"
+                            ? "bg-slate-100 text-slate-500 dark:text-slate-300"
+                          : "bg-amber-50 text-amber-600"
+                      }`}
+                    >
+                      {inv.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center px-4 py-8 text-center">
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100">
+                <FileText className="h-5 w-5 text-slate-400" />
               </div>
-            )}
-          </div>
-
-          {/* Low stock warning if any */}
-          {lowStockCount > 0 && (
-            <div
-              className="px-5 py-3.5 border-t border-amber-100 bg-amber-50 flex items-center gap-3 cursor-pointer hover:bg-amber-100 transition-colors"
-              onClick={() => navigate("/products")}
-            >
-              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-              <div className="flex-1 min-w-0">
-                <p className="text-amber-800 text-xs font-semibold">Low Stock Alert</p>
-                <p className="text-amber-600 text-xs">{lowStockCount} product{lowStockCount !== 1 ? "s" : ""} need restocking</p>
-              </div>
-              <ChevronRight className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <p className="mb-1 text-sm font-medium text-slate-700">No invoices yet</p>
+              <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">Start billing to see recent invoices here</p>
+              <button
+                onClick={() => navigate("/billing")}
+                className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                Create First Invoice
+              </button>
             </div>
           )}
-        </div>
+
+          {lowStockCount > 0 && (
+            <div
+              className="flex cursor-pointer items-center gap-2 border-t border-amber-100 bg-amber-50 px-4 py-3 transition-colors hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:hover:bg-amber-950/70"
+              onClick={() => navigate("/products")}
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Low Stock Alert</p>
+                <p className="text-xs text-amber-700 dark:text-amber-400">{lowStockCount} product{lowStockCount !== 1 ? "s" : ""} need restocking</p>
+              </div>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { session } from "../../lib/sessionStore";
 import { toast } from "sonner";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Search, Bell, Zap, User, Moon, Sun, PowerOff } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { PowerDialog } from "./PowerDialog";
@@ -9,7 +9,7 @@ interface NavbarProps {
   onSearchClick: () => void;
 }
 
-export function Navbar({ onSearchClick }: NavbarProps) {
+export const Navbar = memo(function Navbar({ onSearchClick }: NavbarProps) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [darkMode, setDarkMode] = useState(localStorage.getItem("shopmanager_dark") === "true");
@@ -19,18 +19,19 @@ export function Navbar({ onSearchClick }: NavbarProps) {
 
   return (
     <>
-    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0 sticky top-0 z-10">
+    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 shrink-0 sticky top-0 z-10">
       {/* Search */}
-      <div className="flex-1 max-w-xl">
+      <div className="flex-1 min-w-0 max-w-xl @container">
         <button
           onClick={onSearchClick}
+          aria-label="Search customers, products, invoices (Ctrl+K)"
           className="w-full relative group text-left"
         >
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-colors" />
-          <div className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm hover:bg-white hover:border-blue-300 transition-all cursor-pointer">
-            <span className="text-slate-400">Search customers, products, invoices... (Ctrl+K)</span>
+          <div className="w-full truncate pl-8 @sm:pl-10 pr-2 @sm:pr-20 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm hover:bg-white hover:border-blue-300 transition-all cursor-pointer">
+            <span className="text-slate-400">Search customers, products, invoices…</span>
           </div>
-          <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          <div aria-hidden="true" className="absolute right-3 top-1/2 -translate-y-1/2 hidden @sm:flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 text-xs font-medium text-slate-400 bg-white border border-slate-200 rounded">
               Ctrl
             </kbd>
@@ -42,7 +43,7 @@ export function Navbar({ onSearchClick }: NavbarProps) {
       </div>
 
       {/* Actions */}
-      <div className="flex items-center gap-2 ml-4">
+      <div className="flex items-center ml-1 sm:gap-2 sm:ml-4">
         {/* Dark Mode Toggle */}
         <motion.button
           whileHover={{ scale: 1.05 }}
@@ -170,4 +171,4 @@ export function Navbar({ onSearchClick }: NavbarProps) {
     {showPower && <PowerDialog onClose={() => setShowPower(false)} />}
     </>
   );
-}
+});

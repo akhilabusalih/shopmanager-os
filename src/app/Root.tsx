@@ -18,10 +18,10 @@ export function Root() {
   const navigate = useNavigate();
   const isLogin = location.pathname === "/login";
   const isOnboarding = location.pathname === "/onboarding";
-  const isDashboard = location.pathname === "/";
   const isLock = location.pathname === "/lock";
   
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
   const [isInitializing, setIsInitializing] = useState(true);
   const auth = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const isAuthenticated = auth.status === "authenticated";
@@ -151,20 +151,6 @@ export function Root() {
     );
   }
 
-  // Dashboard is a full-screen app launcher — no sidebar
-  if (isDashboard) {
-    return (
-      <div className="h-screen bg-slate-100 flex flex-col overflow-hidden">
-        <Outlet />
-        <CommandPalette
-          isOpen={commandPaletteOpen}
-          onClose={() => setCommandPaletteOpen(false)}
-        />
-        <Toaster position="top-right" richColors closeButton />
-      </div>
-    );
-  }
-
   return (
     <div className="h-screen bg-slate-50 flex overflow-hidden">
       {/* Persistent Sidebar */}
@@ -173,7 +159,7 @@ export function Root() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Top Navbar */}
-        <Navbar onSearchClick={() => setCommandPaletteOpen(true)} />
+        <Navbar onSearchClick={openCommandPalette} />
 
         {/* Page Content */}
         <main className="flex-1 overflow-y-auto">
