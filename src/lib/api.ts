@@ -21,14 +21,13 @@ export function isApiConnectionError(err: unknown): boolean {
   return err instanceof ApiError && err.isConnectionError;
 }
 
-export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any; timeoutMs?: number } = {}) {
-  const {timeoutMs, ...requestOptions} = options;
+export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any; timeoutMs?: number; operation?: string } = {}) {
+  const {timeoutMs, operation = operationId(), ...requestOptions} = options;
   const controller = timeoutMs ? new AbortController() : null;
   const abort = () => controller?.abort();
   if (options.signal?.aborted) abort();
   options.signal?.addEventListener("abort", abort, {once: true});
   const timer = timeoutMs ? setTimeout(abort, timeoutMs) : null;
-  const operation = operationId();
   const started = performance.now();
   try {
     return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal}, operation);
@@ -149,32 +148,59 @@ export async function allInvoices() {
   }
 }
 
-export async function printInvoice(id: string, output = "a4") {
-  const operation = operationId();
-  const headers = new Headers({Authorization: `Bearer ${localStorage.getItem("shopmanager_token") || ""}`});
-  if (operation) headers.set("X-Shop-Operation-ID", operation);
-  let response: Response;
+export async function printInvoice(id: string, output = "a4", operation = operationId()) {
+  let request: string | undefined;
+  let reason = "response";
+  let frame: HTMLIFrameElement | undefined;
+  const signal = AbortSignal.timeout(15000);
   try {
-    response = await fetch(`/api/invoices/${id}/html?template_type=${output}`, {headers});
-    if (!response.ok) throw new Error("Unable to load saved invoice for printing");
-  } catch (error) {
-    reportEvent("frontend.print_failed", {stage:"invoice", operation});
-    throw error;
-  }
-  const request = response.headers.get("X-Request-ID") || undefined;
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "position:fixed;width:0;height:0;border:0";
-  frame.srcdoc = await response.text();
-  frame.onload = () => {
+    const headers = new Headers({Authorization: `Bearer ${localStorage.getItem("shopmanager_token") || ""}`});
+    if (operation) headers.set("X-Shop-Operation-ID", operation);
+    const response = await fetch(`/api/invoices/${encodeURIComponent(id)}/html?${new URLSearchParams({template_type: output})}`, {headers, signal});
+    request = response.headers.get("X-Request-ID") || undefined;
+    if (!response.ok) throw new Error("Print response failed");
+    const html = await response.text();
+    reason = "render";
+    const invoiceFrame = document.createElement("iframe");
+    frame = invoiceFrame;
+    invoiceFrame.style.cssText = "position:fixed;width:0;height:0;border:0";
+    invoiceFrame.srcdoc = html;
+    const abort = () => invoiceFrame.dispatchEvent(new Event("error"));
     try {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-      reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
+      signal.throwIfAborted();
+      signal.addEventListener("abort", abort, {once: true});
+      await new Promise<void>((resolve, reject) => {
+        invoiceFrame.onerror = () => reject(new Error("Print frame failed"));
+        invoiceFrame.onload = () => resolve();
+        document.body.appendChild(invoiceFrame);
+      });
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener("abort", abort);
+      invoiceFrame.onload = invoiceFrame.onerror = null;
+    }
+    reason = "invocation";
+    const printWindow = invoiceFrame.contentWindow;
+    if (!printWindow) throw new Error("Print window is unavailable");
+    printWindow.focus();
+    const remove = () => {
+      clearTimeout(cleanup);
+      invoiceFrame.remove();
+    };
+    const cleanup = setTimeout(remove, 120000);
+    printWindow.addEventListener("afterprint", remove, {once: true});
+    try {
+      printWindow.print();
     } catch (error) {
-      reportEvent("frontend.print_failed", {stage:"invoice", operation, request});
+      remove();
       throw error;
     }
-  };
-  document.body.appendChild(frame);
-  setTimeout(() => frame.remove(), 120000);
+  } catch {
+    frame?.remove();
+    if (signal.aborted && reason !== "invocation") reason = "timeout";
+    reportEvent("frontend.print_failed", {stage:"invoice", reason, operation, request});
+    throw new Error(reason === "response" ? "Could not load the saved invoice" :
+      reason === "timeout" ? "The print request timed out" : "Could not open the browser print dialog");
+  }
+  reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
 }

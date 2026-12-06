@@ -24,7 +24,7 @@ OPERATION_ID = contextvars.ContextVar("monitor_operation_id", default=None)
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 HEALTH_EVENTS = frozenset((
     "backend.ready", "backend.stop", "database.probe", "frontend.heartbeat", "frontend.network",
-    "monitor.canary", "shop.observation", "process.sample", "monitor.sample", "api.metric", "mongo.metric",
+    "monitor.canary", "shop.observation", "process.sample", "monitor.sample", "api.metric", "database.metric",
     "component.failed", "component.recovered", "backup.generate", "backup.restore", "migration.import",
 ))
 LANES = {"DEBUG": "debug", "INFO": "routine", "WARNING": "routine", "ERROR": "error", "CRITICAL": "critical"}
@@ -38,7 +38,7 @@ WORDS = {"stage", "outcome", "reason", "method", "component", "version", "mode",
 NUMBERS = {"duration_ms", "cpu_ms", "rss_bytes", "status", "count", "errors", "retry", "delay_ms",
            "slot", "available_bytes", "dropped", "queued", "ingest_ms", "write_ms", "port", "exit_code",
            "expires", "rows", "pid", "cutoff", "bytes"}
-FLAGS = {"replica", "online", "planned"}
+FLAGS = {"replica", "transaction_ready", "online", "planned"}
 _sinks = {}
 _initialization = threading.Lock()
 
@@ -58,7 +58,7 @@ def safe_details(values):
             result[key] = value
         elif key in WORDS and identifier(value, None):
             result[key] = value
-        elif key in NUMBERS and type(value) in (int, float) and math.isfinite(value) and abs(value) < 10**16:
+        elif key in NUMBERS and type(value) in (int, float) and abs(value) < 10**16 and math.isfinite(value):
             result[key] = round(value, 3)
         elif key in FLAGS and isinstance(value, bool):
             result[key] = value
@@ -114,6 +114,8 @@ class EventSink:
         self.segment_bytes = segment_bytes
         self.normal = queue.Queue(maxsize=1024)
         self.priority = queue.Queue(maxsize=128)
+        self.overflow = ({}, {})
+        self.overflow_lock = threading.Lock()
         self.wake = threading.Event()
         self.halt = threading.Event()
         self.counters = Counter()
@@ -151,19 +153,62 @@ class EventSink:
                 if level == "CRITICAL":
                     self.wake.set()
             except queue.Full:
-                # Keep critical evidence even when the error queue is saturated.
+                if level == "ERROR":
+                    self._reserve_error(event)
+                    return
                 if level == "CRITICAL":
+                    evicted = None
                     with target.mutex:
                         for pending in target.queue:
                             if pending["level"] == "ERROR":
                                 target.queue.remove(pending)
                                 target.queue.append(event)
-                                self.counters["drop_error"] += 1
-                                self.wake.set()
-                                return
+                                evicted = pending
+                                break
+                    if evicted is not None:
+                        self._reserve_error(evicted)
+                        self.wake.set()
+                        return
                     self.emergency = event
                     self.wake.set()
                 self.counters[f"drop_{level.lower()}"] += 1
+
+    @staticmethod
+    def _fingerprint(event):
+        details = event["details"]
+        fault = event.get("error", {})
+        return (event["level"], event["category"], event["module"], event["event"], fault.get("type"),
+                tuple(tuple(frame) for frame in fault.get("frames", ())[-2:]),
+                *(details.get(key) for key in ("stage", "reason", "command", "route", "status")))
+
+    def _reserve_error(self, event):
+        # Hold competing failures separately from a noisy repeated signature.
+        # Correlated and security evidence have their own bounded allocation.
+        bucket = int(bool(event["request"] or event["operation"] or event["category"] == "security"))
+        key = self._fingerprint(event)
+        with self.overflow_lock:
+            pending = self.overflow[bucket]
+            record = pending.get(key)
+            if record:
+                record[1] = event
+                record[2] += 1
+                self.counters["coalesced_overflow"] += 1
+            elif len(pending) < 64:
+                pending[key] = [event, None, 0]
+                self.counters["reserved_error"] += 1
+            else:
+                self.counters["drop_error"] += 1
+        self.wake.set()
+
+    def _drain_overflow(self):
+        with self.overflow_lock:
+            batches, self.overflow = self.overflow, ({}, {})
+        for bucket in reversed(batches):
+            for first, last, repeated in bucket.values():
+                self._persist(first)
+                if last:
+                    last["details"] = {**last["details"], "count": repeated, "outcome": "repeated"}
+                    self._persist(last)
 
     def _fallback(self, event):
         self.counters["fallback"] += 1
@@ -251,14 +296,16 @@ class EventSink:
                 self._fallback(event)
 
     def _write_or_coalesce(self, event):
-        # Correlated, audit, and critical evidence remains individually searchable.
-        if event["request"] or event["operation"] or event["category"] == "security" or (
-                event["level"] not in ("WARNING", "ERROR") and not (
-                    event["level"] == "DEBUG" and not event["details"])):
+        level = event["level"]
+        # Successful per-command debug samples can repeat across ordinary request IDs.
+        # Explicit operation traces and security events keep their individual observations.
+        debug_sample = level == "DEBUG" and (not event["details"] or event["event"] in (
+            "database.command_detail", "api.request_detail"))
+        if event["operation"] or event["category"] == "security" or (
+                not debug_sample and (event["request"] or level not in ("WARNING", "ERROR"))):
             self._persist(event)
             return
-        key = (event["level"], event["module"], event["event"], event.get("error", {}).get("type"),
-               event["details"].get("reason"), event["details"].get("command"))
+        key = self._fingerprint(event)
         if key in self.repeats:
             count, _ = self.repeats[key]
             self.repeats[key] = (count + 1, event)
@@ -302,6 +349,7 @@ class EventSink:
                         except queue.Empty:
                             break
                         self._write_or_coalesce(event)
+                self._drain_overflow()
                 for entry in self.open_files.values():
                     entry[1].flush()
                 if not (self.normal.empty() and self.priority.empty()):
@@ -316,6 +364,7 @@ class EventSink:
         finally:
             self.ready = False
             if lease:
+                self._drain_overflow()
                 self._flush_repeats()
                 for lane in list(self.open_files):
                     try:
@@ -365,6 +414,16 @@ def sink(role="backend"):
 def enabled():
     return os.getenv("SHOP_MONITOR_DISABLED") != "1" and ("PYTEST_CURRENT_TEST" not in os.environ or
                                                           "SHOP_MONITOR_HOME" in os.environ)
+
+
+def debug_enabled(module):
+    writer = _sinks.get("backend")
+    return bool(writer and writer.allows_debug(module))
+
+
+def flush_existing():
+    if writer := _sinks.get("backend"):
+        writer.close()
 
 
 def emit(category, level, module, name, *, role="backend", **kwargs):

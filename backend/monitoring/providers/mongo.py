@@ -6,10 +6,66 @@ import re
 import secrets
 import time
 
-from pymongo import AsyncMongoClient
+from pymongo import AsyncMongoClient, monitoring
 from pymongo.errors import OperationFailure, PyMongoError
 
-from .events import emit
+from ..events import OPERATION_ID, REQUEST_ID, debug_enabled, emit, enabled
+from ..instrumentation import record_measure
+from . import InspectionUnavailable
+
+
+async def probe(client):
+    started = time.perf_counter()
+    try:
+        async with asyncio.timeout(0.5):
+            hello = await client.admin.command("hello")
+        emit("database", "INFO", "backend.database", "database.probe", component="database",
+             outcome="connected", transaction_ready=bool(hello.get("setName") and hello.get("isWritablePrimary")),
+             duration_ms=(time.perf_counter() - started) * 1000)
+    except (PyMongoError, TimeoutError) as problem:
+        emit("database", "WARNING", "backend.database", "database.probe", component="database",
+             outcome="unavailable", error=problem, duration_ms=(time.perf_counter() - started) * 1000)
+
+
+def describe_startup(result):
+    emit("database", "INFO", "backend.database", "database.probe", component="database",
+         outcome="connected", transaction_ready=bool(result.get("transaction_ready", result.get("is_replica_set"))),
+         duration_ms=result.get("ping_ms"))
+
+
+class DatabaseCommands(monitoring.CommandListener):
+    """Record safe timing and command metadata. Inputs and replies stay in the driver."""
+
+    def started(self, event):
+        pass
+
+    def succeeded(self, event):
+        self._record(event, False)
+
+    def failed(self, event):
+        self._record(event, True)
+
+    @staticmethod
+    def _record(event, failed):
+        if not enabled():
+            return
+        try:
+            if event.command_name in ("hello", "ping"):
+                return
+            elapsed = event.duration_micros / 1000
+            record_measure("database", event.command_name, elapsed, failed)
+            outcome = "failed" if failed else "slow" if elapsed >= 200 else "completed"
+            traced_boundary = event.command_name in ("commitTransaction", "abortTransaction") and (
+                OPERATION_ID.get() or REQUEST_ID.get())
+            if outcome != "completed" or traced_boundary:
+                level = "ERROR" if failed else "WARNING" if outcome == "slow" else "INFO"
+                emit("database", level, "backend.database", "database.command",
+                     command=event.command_name, duration_ms=elapsed, outcome=outcome)
+            elif debug_enabled("backend.database"):
+                emit("database", "DEBUG", "backend.database", "database.command_detail",
+                     command=event.command_name, duration_ms=elapsed, outcome=outcome)
+        except Exception:
+            pass
 
 PROJECTIONS = {
     "products": {"name", "hsn", "price", "unit", "stock", "low_stock_threshold"},
@@ -36,6 +92,16 @@ class Inspector:
         self.secret = os.urandom(32)
         self.cursors = {}
 
+    @property
+    def configuration(self):
+        if self.uri and self.name:
+            return "configured"
+        return "incomplete" if self.uri or self.name else "unconfigured"
+
+    @property
+    def preview_enabled(self):
+        return self.advanced and self.configuration == "configured"
+
     def _get_client(self):
         if not self.client:
             self.client = AsyncMongoClient(self.uri, maxPoolSize=2, minPoolSize=0, timeoutMS=500,
@@ -47,14 +113,14 @@ class Inspector:
             await self.client.close()
 
     async def basic(self):
-        if not self.uri or not self.name:
-            return {"state": "unconfigured", "advanced": False}
+        if self.configuration != "configured":
+            return {"state": self.configuration, "advanced": False, "provider": "MongoDB"}
         if self.cache and time.monotonic() - self.cache[0] < 15:
             return self.cache[1]
         if self.active >= 2:
             return {"state": "busy", "advanced": False}
         self.active += 1
-        result = {"state": "unavailable", "name": self.name, "advanced": self.advanced}
+        result = {"state": "unavailable", "name": self.name, "advanced": self.preview_enabled, "provider": "MongoDB"}
         try:
             client = self._get_client()
             started = time.perf_counter()
@@ -127,7 +193,7 @@ class Inspector:
         return result
 
     async def browse(self, name, cursor, count):
-        if not self.advanced or not self.uri or not self.name or name not in PROJECTIONS:
+        if not self.preview_enabled or name not in PROJECTIONS:
             raise PermissionError("Advanced inspection is unavailable")
         if self.active >= 2:
             raise TimeoutError("Inspector is busy")
@@ -164,5 +230,7 @@ class Inspector:
                     del self.cursors[next(iter(self.cursors))]
                 self.cursors[next_id] = (name, rows[-1]["_id"], now + 600)
             return {"items": [self._preview(name, row) for row in rows], "next": next_id}
+        except PyMongoError as fault:
+            raise InspectionUnavailable("The read could not be completed") from fault
         finally:
             self.active -= 1

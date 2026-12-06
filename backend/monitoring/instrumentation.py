@@ -6,10 +6,9 @@ import uuid
 from contextlib import suppress
 from functools import wraps
 
-from pymongo import monitoring
 from starlette.datastructures import Headers, MutableHeaders
 
-from .events import OPERATION_ID, REQUEST_ID, correlation, emit, enabled
+from .events import OPERATION_ID, REQUEST_ID, correlation, debug_enabled, emit, enabled
 
 BUCKETS = (1, 5, 10, 25, 50, 100, 250, 500, 2000)
 _metrics = {}
@@ -68,54 +67,17 @@ def process_sample():
             "duration_ms": (time.time() - _started) * 1000, "pid": os.getpid()}
 
 
-async def backend_heartbeat(client, interval=15):
+async def backend_heartbeat(probe, interval=15):
     tick = 0
     while True:
         await asyncio.sleep(interval)
-        started = time.perf_counter()
-        try:
-            async with asyncio.timeout(0.5):
-                hello = await client.admin.command("hello")
-            emit("database", "INFO", "backend.database", "database.probe", component="database",
-                 outcome="connected", replica=bool(hello.get("setName")),
-                 duration_ms=(time.perf_counter() - started) * 1000)
-        except Exception as problem:
-            emit("database", "WARNING", "backend.database", "database.probe", component="database",
-                 outcome="unavailable", error=problem, duration_ms=(time.perf_counter() - started) * 1000)
+        with suppress(Exception):
+            await probe()
         with suppress(Exception):
             emit("performance", "INFO", "backend.process", "process.sample", **process_sample())
         tick += 1
         if tick % 4 == 0:
             flush_metrics()
-
-
-class DatabaseCommands(monitoring.CommandListener):
-    """Observe command metadata only, never the BSON inputs or results."""
-
-    def started(self, event):
-        pass
-
-    def succeeded(self, event):
-        self._record(event, False)
-
-    def failed(self, event):
-        self._record(event, True)
-
-    @staticmethod
-    def _record(event, failed):
-        if enabled():
-            try:
-                if event.command_name in ("hello", "ping"):
-                    return
-                elapsed = event.duration_micros / 1000
-                record_measure("mongo", event.command_name, elapsed, failed)
-                emit("database", "DEBUG", "backend.database", "mongo.command_detail",
-                     command=event.command_name, duration_ms=elapsed, outcome="failed" if failed else "completed")
-                if failed or elapsed >= 200:
-                    emit("database", "WARNING", "backend.database", "mongo.command",
-                         command=event.command_name, duration_ms=elapsed, outcome="failed" if failed else "slow")
-            except Exception:
-                pass
 
 
 class RequestMonitoring:
@@ -147,12 +109,16 @@ class RequestMonitoring:
             try:
                 elapsed = (time.perf_counter() - started) * 1000
                 route = getattr(scope.get("route"), "path", "/api/unmatched")
-                group = route.split("/")[2]
+                # Included routers can expose a template relative to their /api prefix.
+                if not route.startswith("/api/"):
+                    route = "/api" + route
+                group = route.split("/", 3)[2]
                 if route != "/api/health":
                     record_measure("api", route, elapsed, status >= 500)
                     method = scope["method"]
-                    emit("backend", "DEBUG", "backend.api", "api.request_detail", route=route,
-                         status=status, method=method, duration_ms=elapsed)
+                    if debug_enabled("backend.api"):
+                        emit("backend", "DEBUG", "backend.api", "api.request_detail", route=route,
+                             status=status, method=method, duration_ms=elapsed)
                     if status >= 400 or method in ("PATCH", "POST", "PUT", "DELETE") or elapsed >= 300 or operation_id:
                         emit(_category(group), "WARNING" if status >= 400 else "INFO", "backend.api",
                              "api.request", route=route, status=status, method=method, duration_ms=elapsed)
@@ -166,17 +132,22 @@ class RequestMonitoring:
 def observe(category, name):
     """Capture operation completion after the service or transaction returns."""
     def decorate(function):
+        module = function.__module__
+
         @wraps(function)
         async def observed(*args, **kwargs):
             started = time.perf_counter()
-            emit(category, "DEBUG", function.__module__, f"{name}.begin")
+            if debug_enabled(module):
+                emit(category, "DEBUG", module, f"{name}.begin")
             try:
                 result = await function(*args, **kwargs)
             except Exception as problem:
-                emit(category, "WARNING", function.__module__, name, error=problem, outcome="failed",
+                status = getattr(problem, "status_code", None)
+                level = "WARNING" if isinstance(status, int) and 400 <= status < 500 else "ERROR"
+                emit(category, level, module, name, error=problem, outcome="failed",
                      duration_ms=(time.perf_counter() - started) * 1000)
                 raise
-            emit(category, "INFO", function.__module__, name, outcome="completed",
+            emit(category, "INFO", module, name, outcome="completed",
                  duration_ms=(time.perf_counter() - started) * 1000)
             return result
         return observed

@@ -56,7 +56,8 @@ def reparse(path):
 
 def clean_event(value):
     if (not isinstance(value, dict) or value.get("schema") != 1 or not correlation(value.get("id"))
-            or value.get("level") not in LEVELS or value.get("category") not in CATEGORIES
+            or not isinstance(value.get("level"), str) or value["level"] not in LEVELS
+            or not isinstance(value.get("category"), str) or value["category"] not in CATEGORIES
             or type(value.get("at")) not in (int, float) or not 0 < value["at"] < 10**10):
         return None
     if value.get("producer") not in ("backend", "monitor", "supervisor"):
@@ -71,7 +72,8 @@ def clean_event(value):
     error = value.get("error")
     if isinstance(error, dict):
         frames = []
-        for frame in error.get("frames", [])[:12]:
+        raw_frames = error.get("frames")
+        for frame in raw_frames[:12] if isinstance(raw_frames, list) else ():
             if isinstance(frame, list) and len(frame) == 3 and type(frame[2]) is int:
                 frames.append([identifier(frame[0]), identifier(frame[1]), frame[2]])
         event["error"] = {"type": identifier(error.get("type")), "frames": frames}
@@ -80,6 +82,28 @@ def clean_event(value):
 
 def compact(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
+
+
+def segment_folders(root):
+    root = root / "logs"
+    if not root.exists() or reparse(root):
+        return
+    for role in ("backend", "monitor", "supervisor"):
+        for lane in ("debug", "routine", "error", "critical"):
+            folder = root / role / lane
+            if folder.is_dir() and not reparse(folder) and not reparse(folder.parent):
+                yield folder
+
+
+def retained_segments(root):
+    for folder in segment_folders(root):
+        for path in folder.iterdir():
+            if SEGMENT.fullmatch(path.name):
+                try:
+                    if path.is_file() and not reparse(path):
+                        yield path.name.split(".")[0], path
+                except FileNotFoundError:
+                    pass
 
 
 class Store:
@@ -135,23 +159,7 @@ class Store:
         return shutil.disk_usage(self.root).free > self.free_floor + MIB
 
     def segments(self):
-        root = self.root / "logs"
-        found = {}
-        if not root.exists() or reparse(root):
-            return found
-        for role in ("backend", "monitor", "supervisor"):
-            for lane in ("debug", "routine", "error", "critical"):
-                folder = root / role / lane
-                if not folder.is_dir() or reparse(folder) or reparse(folder.parent):
-                    continue
-                for path in folder.iterdir():
-                    if SEGMENT.fullmatch(path.name):
-                        try:
-                            if path.is_file() and not reparse(path):
-                                found[path.name.split(".")[0]] = path
-                        except FileNotFoundError:
-                            pass
-        return found
+        return dict(retained_segments(self.root))
 
     def ingest(self, max_events=600):
         if not self._has_space():
@@ -225,7 +233,7 @@ class Store:
         at = event["at"]
         if kind == "shop.observation" and detail.get("outcome") in ("available", "unavailable", "unknown", "maintenance"):
             self.db.execute("INSERT OR REPLACE INTO slots VALUES (?,?)", (int(detail["slot"]), detail["outcome"]))
-        if kind in ("api.metric", "mongo.metric") and "bins" in detail:
+        if kind in ("api.metric", "database.metric", "mongo.metric") and "bins" in detail:
             minute = int(at // 60 * 60)
             label = detail.get("route") or detail.get("command", "unknown")
             prior = self.db.execute("SELECT * FROM metrics WHERE at=? AND kind=? AND label=?",

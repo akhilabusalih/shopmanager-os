@@ -1,13 +1,22 @@
 # Monitoring Implementation and Verification
 
-This report follows the approved revised Shop Manager OS monitoring plan. The [runbook](MONITORING.md) covers dashboard access, Windows installation, startup and restart commands, configuration, storage, and outages.
+This report follows the final application diagnostics scope clarification. The runbook covers the default application launcher, dashboard access, storage, recovery, and optional Windows installation. [Monitoring runbook](MONITORING.md)
+
+## Release priorities
+
+| Priority | Scope and status |
+| --- | --- |
+| P0 Essential | Structured events, frontend and backend errors, operation traces, sanitized evidence, standalone dashboard, live and retained log access, filters and search, application-owned startup and shutdown, portable process design, bounded resource use, data protection, and billing isolation. The Windows lab exercises the portable launcher. See performance results below for measured overhead. |
+| P1 Supporting | Backend and database observations, separately authorized read-only inspection, startup diagnostics, observable printing failures and retry, performance samples, incident history, rotation and compression, and reports and exports. The MongoDB adapter provides provider-specific diagnostics. |
+| P2 Optional | Windows boot, Task Scheduler, watchdog, configured Windows spooler observations, and advanced reliability scoring are existing opt-ins. Linux or other OS services, physical device integrations, desktop notifications, expanded configuration history, advanced system metrics, and additional database providers are deferred. |
 
 ## Implemented architecture
 
 - The POS uses one event schema, with request and operation IDs, fixed metadata fields, and sanitized exception frames. Bounded background writers separate DEBUG, routine, ERROR, and CRITICAL evidence. MongoDB is outside the active logging write path. Older MongoDB diagnostics remain accessible through a restricted, sanitized legacy interface.
 - The monitor is a separate loopback application serving local HTML, CSS, and JavaScript. It has a separate administrator credential, scoped sessions, CSRF-protected changes, bounded browser intake, search and exports, evidence-driven health, incident history, performance aggregates, and read-only database inspection.
-- SQLite indexes retained logs. Compressed, checksummed history checkpoints retain two summary generations independently of SQLite. Recovery validates the generation, restores summaries, rebuilds raw search, and deduplicates replay using source offsets and event IDs.
-- The Windows supervisor uses an installation lock, authenticated local health, a Job Object, backoff, port-conflict protection, and timed maintenance. A Task Scheduler installer and separate Event Log watchdog provide the production launch and recovery path.
+- SQLite indexes recent logs. The authenticated archive browser reads bounded pages directly from sealed JSONL or gzip files, including evidence outside the index. Compressed, checksummed history checkpoints retain two summary generations independently of SQLite. Recovery restores summaries, rebuilds search, and deduplicates replay using source offsets and event IDs.
+- The normal backend launcher starts the detached monitor before loading FastAPI. A shared OS lock prevents multiple dashboard listeners in one installation. The owner requests graceful shutdown on normal exit. A startup failure preserves separate dashboard access. Task Scheduler, Windows Job Objects, and the Event Log watchdog are optional deployment features.
+- The MongoDB adapter handles the connectivity observations, driver events, read-only inspection, and provider errors. The monitor reads provider-neutral database events and accepts older stored metric records. ERROR overload reserves prioritize distinct signatures, with a separate allowance for correlated and security events.
 - Diagnostic views include operation tracing, startup stages, backup generation and restore outcomes, recurring incidents, and automatically expiring per-module debug overrides. Advanced inspection ships disabled and requires a read-scoped MongoDB identity and administrator reauthentication.
 
 ## Instrumentation checklist
@@ -24,15 +33,15 @@ Each checked row identifies an implemented capture path. Grouped route coverage 
 | Backend lifecycle | ✓ Launch, readiness, startup phases, stop and failure (INFO, CRITICAL) | Startup profiling, lifecycle and process tests. |
 | FastAPI routing and errors | ✓ Route, status, timing, validation and exceptions (INFO through CRITICAL) | Request ID, redaction, and fail-open endpoint checks. |
 | Backend config and MongoDB | ✓ Pool startup, topology and readiness (INFO, WARNING) | Standalone detection and replica-set fixtures. |
-| MongoDB operations and repositories | ✓ Driver duration, count, failure and slow threshold (DEBUG, WARNING) | Live replica-set workload. |
-| MongoDB transactions and BSON | ✓ Invoice, stock, backup and migration outcomes plus driver metrics (INFO, WARNING) | ACID, Decimal128 and rollback regression suites. |
+| MongoDB operations and repositories | ✓ Aggregated driver timing, explicit failures and slow observations (DEBUG, WARNING, ERROR) | Live replica-set workload. |
+| MongoDB transactions and BSON | ✓ Invoice stock check and transaction result, correlated driver commit and abort, plus backup and migration outcomes (INFO, WARNING, ERROR) | ACID, Decimal128, rollback, and live replica-set workload. |
 | POS authentication | ✓ Setup, login, access denial and lockout (INFO, WARNING, ERROR) | Hardened authentication and diagnostic tests. |
 | Session and recovery | ✓ Lock, unlock, logout, recovery and reset (INFO, WARNING) | Existing auth regressions and redacted events. |
 | Settings | ✓ Settings change and grouped read timing (INFO, WARNING) | Settings regressions and startup API fixture. |
 | Customers | ✓ Mutations, export outcomes and grouped read coverage (INFO, WARNING) | Customers service tests. |
 | Products | ✓ Catalog mutation, export and grouped reads (INFO, WARNING) | Products tests and synthetic catalog workload. |
 | Inventory | ✓ Post-transaction adjustments and linked invoice events (INFO, WARNING) | Stock movement and rollback tests, workload counts. |
-| Billing and history | ✓ Invoice creation, reads, export and draft failure (INFO, WARNING) | Billing regressions and browser fixtures. |
+| Billing and history | ✓ Correlated browser save, API, invoice service and database stages, plus reads, export and draft failure (INFO, WARNING, ERROR) | Billing regressions, real transactions and browser fixtures. |
 | Cancellation, deletion and GST | ✓ Service outcomes, request and driver retry evidence (INFO, WARNING) | Finance, cancellation and numbering regressions. |
 | Templates, rendering and reprint | ✓ Seed, selection, rendering route and browser print outcomes (INFO, WARNING, ERROR) | Rendering regression. Physical print completion is outside browser evidence. |
 | Analytics and dashboard | ✓ Dashboard and aggregate outcomes plus timings (INFO, WARNING) | Startup suite and workload. |
@@ -40,20 +49,45 @@ Each checked row identifies an implemented capture path. Grouped route coverage 
 | Backup and restore | ✓ Generation, restore result, duration and browser receipt (INFO, WARNING) | Restore guards and concurrent backup workload. Off-device copy is not inferred. |
 | Legacy migration | ✓ Service outcome, duration and request metrics (INFO, WARNING) | Service capture and grouped route coverage. No live imports. |
 | Legacy diagnostics and self-test | ✓ Restricted access, test result and masked history (INFO, WARNING, ERROR) | Diagnostic unit tests. |
-| Printer | ✓ Browser observations and an optional Windows spooler query (INFO, WARNING) | Browser capture exercised. Shop printer and driver pending. |
+| Printer | ✓ Browser fetch, rendering or print request failures, observable dialog invocation and optional Windows spooler observations (INFO, WARNING, ERROR) | Browser capture exercised. Shop printer and driver pending. |
 | Scanner and cash drawer | No active adapter in the repository. The UI exposes unconfigured status. | Physical devices and integration pending. |
 | Monitor API, indexing and export | ✓ Intake, administrator access, index failures, inspection and export (INFO, WARNING, ERROR) | Browser, security and recovery tests. |
 | Supervisor, watchdog and history | ✓ Start, exit, backoff, maintenance and checkpoint events (INFO, ERROR, CRITICAL) | Windows process-level tests. Boot registration and reboot pending. |
 
 ## Files
 
-- **New runtime.** `backend/monitoring/` contains `__init__.py`, `__main__.py`, `access.py`, `app.py`, `backend_start.py`, `config.py`, `events.py`, `inspector.py`, `instrumentation.py`, `runtime.py`, `store.py`, `supervisor.py` and three `web/` assets.
+- **Monitoring runtime.** `backend/monitoring/` contains `__init__.py`, `__main__.py`, `access.py`, `app.py`, `app_lifecycle.py`, `archives.py`, `backend_start.py`, `config.py`, `events.py`, `instrumentation.py`, `providers/`, `runtime.py`, `store.py`, `supervisor.py` and three `web/` assets. The earlier standalone `inspector.py` moved into `providers/mongo.py`.
 - **Backend integration.** `backend/main.py`, `backend/config/database.py`, the shared auth and error middleware, the legacy diagnostics routes and service, and services for analytics, auth, backup, customers, invoices, migration, products, reports, settings, and templates.
 - **Browser integration.** `index.html`, `src/main.tsx`, `src/lib/api.ts`, `src/lib/startup.ts`, new `src/lib/telemetry.ts`, the startup boundary, billing, reports and settings pages, and the Vite configuration.
-- **Installer and verification.** `scripts/install-monitor.ps1`, `scripts/run-monitor-task.ps1`, `scripts/profile-monitor.py`, `scripts/exercise-monitor.py`, `tests/test_monitoring.py`, `tests/test_phase5_diagnostics.py`, and `tests/browser/monitor.spec.ts`.
+- **Installer and verification.** `scripts/install-monitor.ps1`, `scripts/run-monitor-task.ps1`, `scripts/profile-monitor.py`, `scripts/exercise-monitor.py`, `tests/test_monitoring.py`, `tests/test_phase5_diagnostics.py`, `tests/browser/monitor.spec.ts`, and `tests/browser/invoice-print.spec.ts`.
 - **Documentation.** `README.md`, the monitoring runbook, and this verification report.
 
-## Test results
+## Scope adjustment verification
+
+| Check | Result |
+| --- | --- |
+| Automated regression suites | 98 Python tests passed on isolated database fixtures, 19 Node tests passed, and 22 Edge tests passed. The production build, TypeScript checks, and monitoring script syntax check passed. |
+| Concurrent log writer pressure | With the writer paused, 1,000 repeated errors filled the queue. A distinct correlated error and a CRITICAL event were preserved. The writer counted over 800 aggregated repetitions and zero dropped ERROR events in this test. |
+| Retained files | The authenticated API listed and paged a compressed file with no SQLite search index, filtered on exact operation and text, and rejected an invalid cursor and an unlisted segment. Edge exercised archive navigation and correlation filtering. |
+| Windows application launcher | The documented `--frontend` launch served the React entry page, FastAPI through Vite, and the standalone dashboard on three isolated ports. Edge sent telemetry through the Vite proxy. Ctrl+Break triggered a successful exit, sealed the backend log segment, and closed all three listeners. Initial cold Vite navigation exceeded the shorter smoke-check timeouts before the successful run. |
+| Failure isolation | On Windows, the normal backend launcher started the dashboard before a deliberately unavailable test database blocked startup. The dashboard stayed reachable after the backend exited, and a second launch in the same monitoring directory reused it. The recovery command then stopped it. |
+| Invoice printing | Edge encountered a failed invoice HTML response and a failed browser print invocation before a successful invocation. The browser sent one invoice POST and three print-view GETs under the same operation ID. The fixture exercised browser invocation only. |
+| Concurrent replica-set workload | In 65 seconds at 250 synthetic events per second, the POS committed 124 invoices and left the expected 99,876 units in stock. Five dashboard clients recorded 130 successful requests, and three CSV exports succeeded. The trace captured the invoice POST, stock check, MongoDB commit, service completion, and saved invoice HTML GET. Billing p95 was 23.140 ms. The run used 1.28 MiB of files and ended with zero index errors and 194 ms of observed ingestion lag. |
+
+### Scope adjustment performance
+
+Each condition used five trials of 60 committed invoices with concurrent catalog, dashboard, report and backup reads against the same isolated Windows replica set. Each p95 shown is the median of the five trial p95s. Startup measures the two startup API calls via an in-process ASGI client.
+
+| Condition | Billing p95 | Startup API pair p95 |
+| --- | ---: | ---: |
+| Previous monitoring revision (`e9e0943`), capture enabled | 15.183 ms | 10.237 ms |
+| Current revision, capture disabled | 13.145 ms | 9.462 ms |
+| Current revision, normal capture | 14.381 ms | 9.874 ms |
+| Current revision, DEBUG and ERROR storm | 14.988 ms | 10.606 ms |
+
+Current normal billing was 5.3% faster than the previous monitored revision in this run. Relative to disabled capture, normal billing was 9.4% slower and exceeded the earlier 5% target. Storm billing was 14.0% slower and met the 15% target in this run. During an earlier five-trial run, normal capture was 2.7% above the disabled baseline and storm capture was 37.5% above it. The earlier run preceded route normalization and debug aggregation changes. The sets document run-to-run sensitivity and do not establish consistent compliance with the normal budget. The final storm writer drained both queues and counted 429 overflow repetitions aggregated and zero dropped ERROR or CRITICAL events. Raw JSON is in the ignored `test-results/monitoring-clarification-profile/verified/` directory. The previous revision comparison used an isolated Git archive under `test-results/monitoring-clarification-previous/`.
+
+## Original implementation results
 
 | Check | Actual result |
 | --- | --- |
@@ -65,7 +99,7 @@ Each checked row identifies an implemented capture path. Grouped route coverage 
 | Recovery and isolation | Passed MongoDB startup failure capture, sink failure, queue pressure, redaction, concurrent segment rotation, compression, SQLite corruption, expired raw history, invalid checkpoint fallback, and replay deduplication tests. |
 | Inspector authorization | Passed real collection-scoped MongoDB reads, masked previews, capped invoice quantities, opaque pagination, and a MongoDB-denied write attempt against the isolated test fixture. |
 
-## Lab measurements
+## Original implementation measurements
 
 The billing comparison used the same instrumented build with capture disabled for the baseline. Each mode ran five trials of 60 invoices against a disposable Windows MongoDB replica set, with concurrent catalog, dashboard, report, and backup requests. Values are medians of the five trial p95s. The startup column measures the two startup API calls via ASGI, independent of browser rendering.
 
@@ -89,5 +123,6 @@ The isolated idle monitor measurement recorded **0.55% of one core** and **65.2 
 - The Windows process supervisor was exercised from a standard development account. Windows rejected registration of a uniquely named temporary boot-trigger task with **Access is denied**. Production task installation, boot without logon, and physical devices remain pilot checks.
 - Driver support determines the printer evidence available. A browser print request and a spooler observation are distinct from physical printing.
 - The search store uses SQLite rollback journaling to bound the database and journal allocation. The independent checkpoint format is compressed JSON Lines with a digest. Both choices keep the existing Python and MongoDB runtime dependencies.
-- Interactive search is capped at the newest 40,000 indexed raw events to protect local resources. Rotated raw files can remain on disk outside that interactive window. Checkpoint recovery was tested with expired raw files and a corrupt newest generation. The recovery duration at the full approved storage cap still needs a pilot measurement.
+- Interactive search is capped at the newest 40,000 indexed raw events. The archive browser searches one retained file at a time. Expired files can leave gaps in operation traces. Checkpoint recovery was tested with expired raw files and a corrupt newest generation. Recovery at the full storage cap, production LAN deployment, and Linux and macOS lifecycle execution remain unverified.
+- If the bounded ERROR reserves fill with distinct signatures, additional evidence can be dropped and is counted. Under a repeated-signature storm, the reserves retain the first and latest observation for each reserved signature plus a repeat count. Individual intermediate request IDs can be absent during saturation.
 - Optional desktop notifications and broader configuration-change history are still pending. Credential, retention and debug actions are audited.

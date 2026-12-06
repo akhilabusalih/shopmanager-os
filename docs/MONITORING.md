@@ -2,21 +2,20 @@
 
 The local monitor serves its own dashboard and API. It reads sanitized JSONL events from the POS backend, browser intake, monitoring worker, and Windows supervisor. One local SQLite index provides search and aggregates. Two independently validated compressed history checkpoints preserve derived incident and metric records past raw log expiry.
 
-## Development
+## Application-managed startup
 
-Use the repository's Python environment and existing dependencies. Run these from the repository root in PowerShell.
+Use the repository's Python environment and existing dependencies. Run these from the repository root. Provisioning creates a separate dashboard password and is only needed for initial setup or a password reset.
 
 ```powershell
-$env:SHOP_MONITOR_HOME = Join-Path (Get-Location) 'logs\development-monitor'
 python -m backend.monitoring provision
-python -m backend.monitoring serve
+python -m backend.monitoring.backend_start --frontend
 ```
 
-Open **http://127.0.0.1:8765/monitor/** and sign in with the monitoring password. In a separate shell, set the same `SHOP_MONITOR_HOME`, start the POS backend with `python -m backend.monitoring.backend_start`, and start Vite normally. Using the existing Uvicorn command also instruments requests and lifespan once the app imports. The dedicated backend entry point additionally records import and server startup failures.
+Open **http://127.0.0.1:5173/** for the POS and **http://127.0.0.1:8765/monitor/** for diagnostics. The launcher starts a separate loopback dashboard process before importing the POS backend. Browser tabs send telemetry before sign-in, and launchers that share a monitoring directory reuse its dashboard. Press `Ctrl+C` in the application launcher for a graceful stop. A backend startup or process failure leaves the diagnostic listener available. After such a failure, `python -m backend.monitoring stop-local` requests shutdown of the application-managed dashboard for that monitoring directory. `--port` and `--frontend-port` can change the application ports. `SHOP_MONITOR_PORT` changes the monitor port and `SHOP_MONITOR_HOME` changes the shared data directory.
 
-Vite proxies only `POST /__shop_telemetry` to the monitor. For a different monitor port, set `SHOP_MONITOR_PORT` in the monitor shell and `SHOP_MONITOR_DEV_TARGET` in the Vite shell. Set `SHOP_MONITOR_ORIGINS` on the monitor if the exact Vite origin differs from the defaults. Monitoring data belongs outside the distributed frontend build. The production web server should forward only the exact telemetry path to the loopback monitor listener, set its Host to the monitor's local address and port, and preserve the inbound Origin for validation.
+For a hosted deployment, run `python -m backend.monitoring.backend_start` under the existing deployment lifecycle and serve the built frontend through the web server. Vite or the web server forwards the exact `/__shop_telemetry` path to the loopback monitor, sets Host to the monitor's local address and port, and preserves the inbound Origin for validation. In hosted deployments, configure `SHOP_MONITOR_ORIGINS` with the application origin. Keep the monitoring directory outside the frontend build. If the deployment manages its own independent `python -m backend.monitoring serve` process, set `SHOP_MONITOR_EXTERNAL=1` for the backend. The direct Uvicorn entry point still instruments requests and lifespan after the app imports. Use the application launcher to capture import failures and manage the dashboard automatically.
 
-## Windows production installation
+## Optional Windows boot installation (P2)
 
 1. Put the deployed application files and Python environment in a directory where standard POS accounts cannot change executables, Python modules, or PowerShell scripts. The LocalService account needs read and execute access to those files and their dependencies. Keep the POS backend's existing MongoDB credentials in its own configuration.
 2. From **elevated Windows PowerShell**, run the installer with the full Python executable path and the Windows identity that runs the POS backend. Reserve a local port and keep the monitoring directory on a fixed drive.
@@ -27,14 +26,14 @@ Vite proxies only `POST /__shop_telemetry` to the monitor. For a different monit
    ```
 
 3. Supply the monitoring administrator password at the prompt. The installer applies monitoring directory ACLs, registers the event source and boot supervisor/watchdog tasks, and requests initial startup. The supervisor uses the limited LocalService account. The watchdog uses a protected script in Program Files and is scoped to the registered supervisor task.
-4. Set `SHOP_MONITOR_HOME` for the separately launched POS backend to the same installation root. If using a port other than 8000 for the POS API, pass the installer `-BackendPort` option. Set the app origin in the monitor configuration and configure the exact production telemetry forwarding rule. Open the direct monitor URL locally and verify health and log arrival before enabling a production pilot.
+4. Set `SHOP_MONITOR_HOME` for the separately launched POS backend to the same installation root and set `SHOP_MONITOR_EXTERNAL=1` so the scheduler owns monitoring startup. If using a port other than 8000 for the POS API, pass the installer `-BackendPort` option. Set the app origin in the monitor configuration and configure the exact production telemetry forwarding rule. Open the direct monitor URL locally and verify health and log arrival before enabling a production pilot.
 5. Verify the task state and last result in Task Scheduler, the separate monitor login, a backend restart, and a monitor restart. Verify boot behavior without signing in on the pilot workstation before marking the installation accepted.
 
 The default listener binds to `127.0.0.1`. The separate session uses an HttpOnly, SameSite Strict cookie scoped to `/monitor/`. The POS JWT does not authenticate monitoring routes. State-changing monitor API requests require the dashboard origin and CSRF token. The dashboard is designed for local access. A remote deployment needs its own TLS and access configuration.
 
-## Operator commands
+## Optional Windows supervisor commands
 
-In production, set the installation path in an elevated console. The default path is `%ProgramData%\ShopManagerOS\Monitoring`.
+For an installation managed by the Windows tasks, set the installation path in an elevated console. The installer defaults to `%ProgramData%\ShopManagerOS\Monitoring`.
 
 ```powershell
 $env:SHOP_MONITOR_HOME = Join-Path $env:ProgramData 'ShopManagerOS\Monitoring'
@@ -53,6 +52,8 @@ For an upgrade, enter maintenance, wait for the child to exit, stop the supervis
 
 ## Configuration and storage
 
+The standard application launcher uses `logs/monitoring/` in the repository or deployed application directory unless `SHOP_MONITOR_HOME` is set. The deployment account needs write access to the selected directory.
+
 | Location relative to monitoring home | Purpose |
 | --- | --- |
 | `logs/backend/`, `logs/monitor/`, `logs/supervisor/` | Rotating JSONL streams by severity. Closed files may be compressed. |
@@ -64,13 +65,13 @@ For an upgrade, enter maintenance, wait for the child to exit, stop the supervis
 
 Raw retention defaults are 3 days for DEBUG, 14 for INFO and WARNING, 30 for ERROR, and 90 for CRITICAL. The allocations are 24, 136, 80, and 64 MiB respectively, divided among producers. SQLite and its journal share a 112 MiB budget. History generations and local work space are separately bounded. Total planned storage is 512 MiB with a 1 GiB volume headroom floor. Pressure or an unavailable disk can shorten actual retention. The minimum supported Python version remains the project's baseline.
 
-Retention changes allow a smaller per-lane budget or a different age. A severity lane can lose its oldest raw evidence before its age target under pressure. Do not move writer files or index files while the responsible processes are running. The monitor rotates active streams and validates closed segments before compression. Its history checkpoints are independent of POS backup files. Keep backups off the monitor disk if recovery from drive loss is required.
+Retention changes allow a smaller per-lane budget or a different age. A severity lane can lose its oldest raw evidence before its age target under pressure. **Logs** searches the latest 40,000 indexed events. **Retained files** lists the sealed files still on disk and supports paging and filtering inside each file, including compressed files during search index recovery. A filtered page can have no matches and still offer **Continue in this file**. Select an operation ID in an archived event to search for matching evidence in that file. History checkpoints preserve derived incidents and metrics independently of raw log retention and POS backups.
 
 The protected environment file accepts `SHOP_MONITOR_MONGO_URI`, `SHOP_MONITOR_MONGO_DATABASE`, `SHOP_MONITOR_ADVANCED`, `SHOP_MONITOR_ORIGINS`, `SHOP_MONITOR_PRINTER`, `SHOP_MONITOR_TIMEZONE`, and `SHOP_LOG_LEVEL`. Time zone falls back to the workstation when the configured IANA database is unavailable. Runtime ports and storage root are configured separately at launch. Temporary debug scopes expire after at most 30 minutes and continue to redact sensitive fields.
 
 ## Database inspector
 
-Basic database inspection uses a separately configured URI and fixed diagnostic commands. Advanced inspection ships off. To enable it, use a MongoDB deployment with authorization enforced, provision an identity with collection-scoped read grants, set `SHOP_MONITOR_ADVANCED=1`, and restart the monitor. The dashboard requires password reauthentication for the five-minute preview permission. The monitor refuses an identity with broad or write grants and checks that MongoDB rejects a privileged command.
+The overview uses live database observations from the POS backend. Basic inspection uses a separately configured pair, `SHOP_MONITOR_MONGO_URI` and `SHOP_MONITOR_MONGO_DATABASE`, and fixed diagnostic commands. The Database page indicates when neither setting is present or when the pair is incomplete. Advanced inspection ships off. To enable it, use a MongoDB deployment with authorization enforced, provision an identity with collection-scoped read grants, set `SHOP_MONITOR_ADVANCED=1`, and restart the monitor. The dashboard requires password reauthentication for the five-minute preview permission. The monitor refuses an identity with broad or write grants and checks that MongoDB rejects a privileged command.
 
 Grant only the required read actions on `products`, `inventory_logs`, `invoices`, and `customers`. Use `find` for previews and `collStats` only if counts and sizes are required. Put the inspector credential in the protected monitor configuration and keep the existing POS write identity separate. Invoice previews contain a date, status, financial summary, masked reference, and bounded item quantities. Customer views contain a masked name and reference, coarse state, and indicators for contact fields. Inspector preview rows are excluded from diagnostic exports and stored events.
 
@@ -78,9 +79,9 @@ Grant only the required read actions on `products`, `inventory_logs`, `invoices`
 
 - If the frontend fails, use the direct monitor URL. Check Startup, Logs, and the operation trace using its request or operation ID.
 - If the backend or MongoDB is unavailable, the monitor still serves retained logs, incidents, and reports. Inspect the observation timestamp and source before drawing conclusions. Database previews require a reachable database.
-- If the monitor is unavailable, inspect **Windows Task Scheduler** and **Application Event Log** source `ShopManagerMonitor`. Event IDs 1001–1004 cover supervisor failures, watchdog restarts, and unresolved process ownership. Check port, storage, task identity, and runtime file permissions before restarting.
+- If the monitor is unavailable, check the selected port, monitoring directory permissions, and `logs/monitor/`. For optional Windows boot installations, **Task Scheduler** and **Application Event Log** source `ShopManagerMonitor` (IDs 1001–1004) also report supervisor faults, watchdog restarts, and unresolved process ownership.
 - If SQLite is damaged, the monitor validates history checkpoints independently, recreates search, and replays retained events past the checkpoint fence for derived history. Raw evidence that has expired is unavailable even when its incident survives. If both checkpoints fail or the disk is lost, report the historical gap.
-- For printers, an optional configured Windows queue provides spooler evidence. Browser print requests are recorded separately. Scanner and cash drawer status remain unconfigured where no supported adapter is connected.
+- If printing fails after billing saves an invoice, choose **Retry printing** in the notification or reprint the invoice from **Invoice History**. A retry fetches only the saved invoice's print view. The browser records whether it could request its print dialog. A configured optional Windows queue provides separate spooler evidence. Scanner and cash drawer observations require supported adapters.
 
 See the [instrumentation and verification report](MONITORING_VERIFICATION.md) for coverage, measured results, and release qualifications.
 

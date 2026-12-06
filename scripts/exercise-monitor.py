@@ -5,7 +5,6 @@ import json
 import os
 import socket
 import statistics
-import subprocess
 import sys
 import time
 from datetime import date
@@ -30,6 +29,7 @@ async def exercise(uri, seconds, rate):
     from backend.main import app, lifespan
     from backend.modules.auth.service import AuthService
     from backend.monitoring.access import password_digest
+    from backend.monitoring.app_lifecycle import ApplicationMonitor
     from backend.monitoring.config import atomic_json
     from backend.monitoring.events import emit, sink
 
@@ -41,8 +41,8 @@ async def exercise(uri, seconds, rate):
     salt = uuid4().hex
     atomic_json(root / "state" / "administrator.json",
                 {"salt": salt, "hash": password_digest(password, salt), "generation": uuid4().hex})
-    supervisor = subprocess.Popen([sys.executable, "-m", "backend.monitoring", "supervise"],
-                                  cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    lifecycle = ApplicationMonitor()
+    lifecycle.start(int(os.environ["SHOP_MONITOR_BACKEND_PORT"]))
     name = "shopmanager_monitor_stress_" + uuid4().hex
     get_settings().MONGODB_DATABASE = name
     origin = f"http://127.0.0.1:{port}"
@@ -51,6 +51,7 @@ async def exercise(uri, seconds, rate):
     results = {"billing_ms": [], "dashboard_statuses": {}, "export_statuses": [], "monitor_samples": [],
                "seconds": seconds, "synthetic_events_per_second": rate}
     workloads = []
+    traced_operation = uuid4().hex
 
     async def dashboard(client, index):
         tick = 0
@@ -120,8 +121,16 @@ async def exercise(uri, seconds, rate):
                     transactions = 0
                     while time.monotonic() - started < seconds:
                         began = time.perf_counter()
-                        (await pos.post("/api/invoices", json=payload)).raise_for_status()
+                        headers = {"X-Shop-Operation-ID": traced_operation} if transactions == 0 else {}
+                        response = await pos.post("/api/invoices", json=payload, headers=headers)
+                        response.raise_for_status()
                         results["billing_ms"].append((time.perf_counter() - began) * 1000)
+                        if transactions == 0:
+                            invoice_id = response.json()["id"]
+                            rendered = await pos.get(f"/api/invoices/{invoice_id}/html", headers=headers)
+                            rendered.raise_for_status()
+                            if "text/html" not in rendered.headers.get("Content-Type", ""):
+                                raise RuntimeError("Saved invoice print view did not return HTML")
                         transactions += 1
                         if transactions % 25 == 0:
                             await asyncio.gather(pos.get("/api/products"), pos.get("/api/analytics/dashboard"))
@@ -145,20 +154,26 @@ async def exercise(uri, seconds, rate):
                             break
                         await asyncio.sleep(1)
                     results["final_monitor"] = latest
+                    traced = await monitor.get(monitor_route + f"/trace/{traced_operation}")
+                    traced.raise_for_status()
+                    trace = traced.json()["items"]
+                    results["traced_events"] = [row["event"] for row in trace]
+                    results["trace_checks_passed"] = (
+                        {"invoice.create", "invoice.stock_check", "invoice.transaction"} <= set(results["traced_events"])
+                        and any(row["details"].get("command") == "commitTransaction" for row in trace)
+                        and any(row["details"].get("route") == "/api/invoices/{invoice_id}/html" for row in trace)
+                    )
                     (root / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
                     print(f"Stress result in {root / 'results.json'}", flush=True)
                     if not results["checks_passed"]:
                         raise RuntimeError("Invoice or stock count did not match the workload")
+                    if not results["trace_checks_passed"]:
+                        raise RuntimeError("The monitor did not record the expected invoice trace")
     finally:
         stop.set()
         for task in workloads:
             task.cancel()
-        atomic_json(root / "state" / "supervision-control.json", {"maintenance_until": time.time()+60})
-        if supervisor.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill.exe", "/PID", str(supervisor.pid), "/T", "/F"], check=False, capture_output=True)
-            else:
-                supervisor.terminate()
+        await asyncio.to_thread(lifecycle.stop)
         if name.startswith("shopmanager_monitor_stress_"):
             await get_mongo_client().drop_database(name)
         await close_database_connection()

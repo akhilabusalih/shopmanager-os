@@ -1,6 +1,7 @@
 """Standalone loopback dashboard and authenticated monitoring API."""
 import asyncio
 import csv
+import gzip
 import hmac
 import io
 import json
@@ -14,13 +15,13 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from pymongo.errors import PyMongoError
 from starlette.concurrency import run_in_threadpool
 
 from .access import Access, COOKIE
+from .archives import SEGMENT_LIMIT, archives, read_archive
 from .config import DEFAULT_LIMITS, atomic_json, home, port, settings
 from .events import correlation, emit, identifier
-from .inspector import Inspector
+from .providers import InspectionUnavailable
 from .runtime import Monitor
 from .store import compact
 
@@ -32,11 +33,13 @@ BROWSER_EVENTS = {
     "frontend.startup": ("frontend", "INFO"), "frontend.entry_failed": ("frontend", "ERROR"),
     "frontend.runtime_error": ("frontend", "ERROR"), "frontend.rejection": ("frontend", "ERROR"),
     "frontend.route_failed": ("frontend", "ERROR"), "frontend.request_failed": ("network", "WARNING"),
-    "frontend.print": ("hardware", "INFO"), "frontend.print_failed": ("hardware", "WARNING"),
+    "frontend.print": ("hardware", "INFO"), "frontend.print_failed": ("hardware", "ERROR"),
+    "frontend.invoice_save": ("business", "INFO"),
     "frontend.draft_failed": ("business", "WARNING"), "frontend.backup": ("business", "INFO"),
 }
 BROWSER_WORDS = {"html", "modules", "bootstrap", "dashboard", "ready", "invoice", "report",
-                 "preview", "requested", "received", "timeout", "network", "response", "cancelled"}
+                 "preview", "requested", "received", "timeout", "network", "response", "cancelled",
+                 "saved", "render", "invocation", "settings"}
 DEBUG_MODULES = {
     "backend.api", "backend.database", "backend.modules.invoices.service", "backend.modules.backup.service",
     "backend.modules.products.service", "backend.modules.auth.service", "backend.modules.migration.service",
@@ -61,11 +64,14 @@ async def read_json(request, maximum=4096):
     return result
 
 
-def make_app(root=None, monitor_port=None):
+def make_app(root=None, monitor_port=None, *, inspector=None):
     root = root or home()
     monitor_port = monitor_port or port()
     monitor = Monitor(root)
-    inspector = Inspector()
+    if inspector is None:
+        from .providers.mongo import Inspector
+
+        inspector = Inspector()
     auth = Access(root)
     origins = set(os.getenv("SHOP_MONITOR_ORIGINS",
                             "http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:5176").split(","))
@@ -73,6 +79,9 @@ def make_app(root=None, monitor_port=None):
     internal = os.getenv("SHOP_MONITOR_INTERNAL_TOKEN")
     secure = os.getenv("SHOP_MONITOR_COOKIE_SECURE") == "1"
     origins = {origin.strip() for origin in origins if origin.strip()}
+    local_port = os.getenv("SHOP_MONITOR_LOCAL_ORIGIN_PORT", "")
+    if local_port.isdecimal() and len(local_port) <= 5 and 1 <= int(local_port) <= 65535:
+        origins.add(f"http://127.0.0.1:{local_port}")
     limits = {"telemetry": 0, "minute": 0, "reads": 0, "login": False}
 
     @asynccontextmanager
@@ -121,7 +130,7 @@ def make_app(root=None, monitor_port=None):
             raise HTTPException(403, "CSRF check failed")
 
     async def read_store(method, *args, **kwargs):
-        if monitor.store is None or limits["reads"] >= 5:
+        if limits["reads"] >= 5:
             raise HTTPException(503, "The local index is busy or recovering")
         limits["reads"] += 1
         try:
@@ -248,6 +257,35 @@ def make_app(root=None, monitor_port=None):
         rows = await read_store(store.query, trace=related, limit=200) if related and related != trace else seed
         return {"items": sorted(rows, key=lambda row: row["at"])}
 
+    @app.get(API + "/archives", dependencies=[Depends(require_admin)])
+    async def list_archives(before: Annotated[str | None, Query(max_length=64)] = None):
+        return await read_store(archives, root, before)
+
+    @app.get(API + "/archives/{segment}", dependencies=[Depends(require_admin)])
+    async def archived_logs(segment: str, offset: Annotated[int, Query(ge=0, le=SEGMENT_LIMIT)] = 0,
+                            limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                            q: Annotated[str | None, Query(max_length=80)] = None,
+                            trace: Annotated[str | None, Query(max_length=32)] = None,
+                            category: Annotated[str | None, Query(max_length=30)] = None,
+                            level: Annotated[str | None, Query(max_length=10)] = None,
+                            module: Annotated[str | None, Query(max_length=100)] = None,
+                            kind: Annotated[str | None, Query(max_length=100)] = None):
+        if trace and not correlation(trace):
+            raise HTTPException(400, "Invalid correlation identifier")
+
+        def lookup():
+            try:
+                return read_archive(root, segment, offset, limit=limit, text=q, trace=trace,
+                                    filters={"category": category, "level": level, "module": module, "event": kind})
+            except FileNotFoundError:
+                raise HTTPException(404, "This archived segment has expired or is unavailable") from None
+            except ValueError:
+                raise HTTPException(400, "Invalid archive position") from None
+            except (gzip.BadGzipFile, EOFError):
+                raise HTTPException(409, "This retained file is damaged") from None
+
+        return await read_store(lookup)
+
     @app.get(API + "/startup", dependencies=[Depends(require_admin)])
     async def startup(boot: Annotated[str | None, Query(max_length=32)] = None):
         store = monitor.store
@@ -256,7 +294,8 @@ def make_app(root=None, monitor_port=None):
         if boot and not correlation(boot):
             raise HTTPException(400, "Invalid boot identifier")
         stages = ("backend.launch", "backend.start", "backend.stage", "backend.ready", "backend.failure",
-                  "backend.start_failed", "frontend.startup", "frontend.entry_failed")
+                  "backend.start_failed", "frontend.startup", "frontend.entry_failed", "frontend.launch_failed",
+                  "monitor.launch_failed", "monitor.start", "monitor.start_failed")
         results = await read_store(lambda: [row for name in stages for row in store.query(kind=name, boot=boot, limit=12)])
         return {"items": sorted(results, key=lambda row: row["at"], reverse=True)}
 
@@ -298,7 +337,7 @@ def make_app(root=None, monitor_port=None):
 
     @app.post(API + "/inspector/unlock", dependencies=[Depends(require_write)])
     async def unlock_inspector(request: Request, credential=Depends(require_admin)):
-        if not inspector.advanced or not inspector.uri or not inspector.name:
+        if not inspector.preview_enabled:
             raise HTTPException(403, "Advanced inspection is disabled")
         if limits["login"] or not auth.reserve_attempt():
             raise HTTPException(429, "Try again in a minute")
@@ -331,7 +370,7 @@ def make_app(root=None, monitor_port=None):
             raise HTTPException(403, "Advanced inspection is disabled or the MongoDB role was rejected") from None
         except ValueError:
             raise HTTPException(400, "Invalid cursor") from None
-        except (PyMongoError, TimeoutError):
+        except (InspectionUnavailable, TimeoutError):
             audit("inspector.failed", "WARNING", collection=collection)
             raise HTTPException(503, "The query was unavailable or exceeded its time budget") from None
         audit("inspector.read", collection=collection, count=len(result["items"]),
@@ -384,7 +423,7 @@ def make_app(root=None, monitor_port=None):
     @app.get(API + "/settings", dependencies=[Depends(require_admin)])
     async def current_settings():
         config = settings(root)
-        return {"debug": config.get("debug", {}), "modules": sorted(DEBUG_MODULES), "advanced": inspector.advanced,
+        return {"debug": config.get("debug", {}), "modules": sorted(DEBUG_MODULES), "advanced": inspector.preview_enabled,
                 "pos_maintenance_until": config.get("pos_maintenance_until"),
                 "retention": {lane: {"mib": config.get(f"{lane}_mib", size), "days": config.get(f"{lane}_days", days)}
                               for lane, (size, days) in DEFAULT_LIMITS.items()}}

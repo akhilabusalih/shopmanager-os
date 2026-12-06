@@ -1,4 +1,4 @@
-import { reportEvent } from "../../lib/telemetry";
+import { operationId, reportEvent } from "../../lib/telemetry";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Calculator, FileText, Printer, Save, X, Search, UserPlus,
@@ -267,15 +267,23 @@ export function Billing() {
     ));
   };
 
-  const handleClear = () => {
+  const clearInvoice = () => {
     setSelectedCustomer(null);
     setWalkinName("");
     setWalkinPhone("");
     setItems([newItem()]);
     setPaymentMethod("cash");
     setDetails(d => ({ ...d, invoiceDate: todayDate(), placeOfSupply: "", supplyDateTime: "", transportMode: "", vehicleNumber: "" }));
-    localStorage.removeItem("shopmanager_billing_draft");
+    try {
+      localStorage.removeItem("shopmanager_billing_draft");
+    } catch {
+      reportEvent("frontend.draft_failed", {stage: "invoice"});
+    }
     loadNextNumber();
+  };
+
+  const handleClear = () => {
+    clearInvoice();
     toast.info("Invoice cleared");
   };
 
@@ -311,6 +319,8 @@ export function Billing() {
   const handleSaveInvoice = async (printAfter = false) => {
     if (isSaving || !validate()) return;
     setIsSaving(true);
+    const operation = operationId();
+    let saved: { id: string; invoice_no?: string };
     try {
       const isUuid = (id?: string) => !!id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
@@ -341,23 +351,55 @@ export function Billing() {
         })),
       };
 
-      const res = await fetchApi("/invoices", {
+      reportEvent("frontend.invoice_save", {stage: "invoice", outcome: "requested", operation});
+      saved = await fetchApi("/invoices", {
         method: "POST",
         body: payload,
+        operation,
       });
-
-      const definitiveNo = res?.invoice_no || details.invoiceNo;
-
-      localStorage.removeItem("shopmanager_billing_draft");
-
-      const behavior = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").print?.printBehavior;
-      if (printAfter || behavior === "auto" || (behavior === "ask" && confirm("Invoice saved. Print it now?"))) await printInvoice(res.id, outputMode).catch(e => toast.error(`Invoice saved; printing failed: ${e.message}. Reprint from history.`));
-      toast.success(`Invoice ${definitiveNo} saved successfully`);
-      handleClear();
     } catch (err: any) {
       toast.error(err.message || "Failed to save invoice");
+      return;
     } finally {
       setIsSaving(false);
+    }
+
+    reportEvent("frontend.invoice_save", {stage: "invoice", outcome: "saved", operation});
+    toast.success(`Invoice ${saved.invoice_no || details.invoiceNo} saved successfully`);
+    clearInvoice();
+    let behavior: string | undefined;
+    if (!printAfter) {
+      try {
+        behavior = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").print?.printBehavior;
+      } catch {
+        reportEvent("frontend.print_failed", {stage: "invoice", reason: "settings", operation});
+      }
+    }
+    if (printAfter || behavior === "auto" || (behavior === "ask" && confirm("Invoice saved. Print it now?"))) {
+      let printing = false;
+      const printToast = `invoice-print-${saved.id}`;
+      const printSavedInvoice = async () => {
+        if (printing) return;
+        printing = true;
+        try {
+          await printInvoice(saved.id, outputMode, operation);
+          toast.dismiss(printToast);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Printing failed";
+          toast.error(`Invoice saved. ${message}.`, {
+            id: printToast,
+            description: "Try printing again or reprint the saved invoice from Invoice History.",
+            duration: 10000,
+            action: {label: "Retry printing", onClick: event => {
+              event.preventDefault();
+              void printSavedInvoice();
+            }},
+          });
+        } finally {
+          printing = false;
+        }
+      };
+      await printSavedInvoice();
     }
   };
 
@@ -740,11 +782,11 @@ export function Billing() {
               Save Draft
             </button>
             <div className="flex-1" />
-            <button onClick={() => handleSaveInvoice()} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm">
+            <button onClick={() => handleSaveInvoice()} disabled={isSaving} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm disabled:opacity-50">
               <FileCheck className="w-3.5 h-3.5" />
               Save Invoice
             </button>
-            <button onClick={handlePrint} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm">
+            <button onClick={handlePrint} disabled={isSaving} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm disabled:opacity-50">
               <Printer className="w-3.5 h-3.5" />
               {outputMode === "thermal" ? "Print Receipt" : "Print A4"}
             </button>

@@ -10,8 +10,8 @@ Use Node.js 22+ and Python 3.11+. Node's frontend test runner needs TypeScript t
 2. Create/activate a Python virtual environment and run `python -m pip install -r requirements.txt`.
 3. Copy `backend/.env.example` to `backend/.env`; configure MongoDB and replace the JWT secret.
 4. Start MongoDB as a replica set. Billing, stock edits, cancellation, migration and restore require transactions and deliberately refuse standalone mode.
-5. Run `python -m uvicorn backend.main:app --reload --port 8000` from the repository root.
-6. Run `npm run dev`; open the displayed local URL and complete onboarding. Save the one-time recovery key.
+5. Run `python -m backend.monitoring.backend_start --frontend` from the repository root. This starts the local app and its diagnostics dashboard.
+6. Open `http://127.0.0.1:5173/` and complete onboarding. Save the one-time recovery key. To sign in to the diagnostics dashboard at `http://127.0.0.1:8765/monitor/`, first create a separate monitoring password with `python -m backend.monitoring provision`.
 
 A development MongoDB replica set can be started with Docker:
 
@@ -37,7 +37,7 @@ Frontend business records use the API. Browser storage contains the token, prefe
 
 ## Checks
 
-The standalone local monitoring dashboard, event storage, and Windows service setup are documented in [Monitoring](docs/MONITORING.md).
+See the application-managed startup, standalone dashboard, event storage, and optional Windows service instructions. [Monitoring](docs/MONITORING.md)
 
 ```sh
 npm run build

@@ -41,7 +41,7 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: process.env.SHOP_BACKEND_DEV_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
     },

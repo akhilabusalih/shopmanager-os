@@ -98,10 +98,15 @@ async def profile(options):
             await get_mongo_client().drop_database(name)
             await close_database_connection()
     flush_metrics()
+    writer = None
+    if options.mode != "baseline":
+        active_writer = sink()
+        active_writer.close()
+        writer = active_writer.snapshot()
     return {"mode": options.mode, "trials": trials,
             "median_trial_billing_p95_ms": statistics.median(trial["billing_p95_ms"] for trial in trials),
             "median_trial_startup_p95_ms": statistics.median(trial["startup_p95_ms"] for trial in trials),
-            "writer": None if options.mode == "baseline" else sink().snapshot()}
+            "writer": writer}
 
 
 def main():
@@ -110,10 +115,11 @@ def main():
     parser.add_argument("--uri", required=True, help="A loopback replica set reserved for benchmark use")
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--bills", type=int, default=24)
+    parser.add_argument("--output", type=Path, default=REPOSITORY / "test-results" / "monitoring-profile")
     args = parser.parse_args()
     if not args.uri.startswith("mongodb://127.0.0.1:") or args.bills < 2 or args.trials < 1:
         parser.error("Use an isolated loopback replica set and at least two invoices per trial")
-    output = REPOSITORY / "test-results" / "monitoring-profile"
+    output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     os.environ["MONGODB_URL"] = args.uri
     os.environ["SHOP_MONITOR_HOME"] = str(output / args.mode)

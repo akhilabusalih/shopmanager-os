@@ -135,6 +135,7 @@ class InvoiceService:
     # Stock pre-flight
     # ------------------------------------------------------------------
 
+    @observe("database", "invoice.stock_check")
     async def _check_stock(
         self, data: InvoiceCreate
     ) -> dict[str, Any]:
@@ -276,6 +277,7 @@ class InvoiceService:
         )
         return InvoiceResponse.from_mongo_doc(invoice)
 
+    @observe("database", "invoice.transaction")
     async def _run_billing_transaction(
         self,
         data: InvoiceCreate,

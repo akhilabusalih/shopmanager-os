@@ -180,7 +180,7 @@ class Monitor:
         probe = self._latest("database.probe")
         details = probe["details"] if probe else {}
         mongo = ("unknown" if not probe else "unavailable" if details.get("outcome") != "connected"
-                 else "available" if details.get("replica") else "degraded")
+                 else "available" if details.get("transaction_ready", details.get("replica")) else "degraded")
         frontend = self._latest("frontend.heartbeat", age=65)
         network = self._latest("frontend.network", age=65)
         queue = self._latest("printer.status", age=90)
@@ -208,7 +208,7 @@ class Monitor:
                     else "available" if api == mongo == "available" else "unknown")
         result = {
             "backend": self._component("backend", api, api_source),
-            "database": self._component("database", mongo, "backend_replica_probe" if probe else "no_fresh_probe"),
+            "database": self._component("database", mongo, "backend_database_probe" if probe else "no_fresh_probe"),
             "shop": self._component("shop", raw_shop, "api_and_database"),
             "frontend": {"status": "available" if frontend else "unknown", "source": "browser_heartbeat",
                          "observed_at": frontend["at"] if frontend else None},

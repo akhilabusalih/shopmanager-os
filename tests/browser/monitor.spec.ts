@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -17,6 +18,15 @@ test('standalone monitoring serves authenticated real telemetry with POS and Mon
   await writeFile(path.join(root, 'state', 'administrator.json'), JSON.stringify({
     salt: salt.toString('hex'), hash: scryptSync(password, salt, 64).toString('hex'), generation: 'browser-test',
   }));
+  const archivedAt = Date.now() / 1000 - 86400;
+  const day = new Date(archivedAt * 1000).toISOString().slice(0, 10).replaceAll('-', '');
+  const archiveId = `${day}-${'1'.repeat(20)}-${'a'.repeat(32)}`;
+  const archivePath = path.join(root, 'logs', 'backend', 'error');
+  await mkdir(archivePath, {recursive: true});
+  await writeFile(path.join(archivePath, `${archiveId}.jsonl.gz`), gzipSync(JSON.stringify({
+    schema: 1, id: 'b'.repeat(32), operation: 'c'.repeat(32), at: archivedAt, producer: 'backend',
+    category: 'business', level: 'ERROR', module: 'backend.fixture', event: 'fixture.archived_error',
+  }) + '\n'));
   const socket = createServer();
   await new Promise<void>(resolve => socket.listen(0, '127.0.0.1', resolve));
   const port = (socket.address() as {port:number}).port;
@@ -43,6 +53,12 @@ test('standalone monitoring serves authenticated real telemetry with POS and Mon
     expect(response.status).toBe(204);
     await page.getByRole('link', {name:'Logs'}).click();
     await expect(page.getByText('frontend.entry_failed', { exact:true })).toBeVisible({timeout: 8000});
+    await page.getByRole('link', {name:'Retained files', exact:true}).click();
+    await page.getByRole('link', {name:archiveId}).click();
+    await expect(page.getByText('fixture.archived_error', {exact:true})).toBeVisible();
+    await page.getByText('Details', {exact:true}).click();
+    await page.getByRole('link', {name:'Find operation in this file'}).click();
+    await expect(page.getByLabel('Operation or request ID')).toHaveValue('c'.repeat(32));
     await page.getByRole('link', {name:'Database'}).click();
     await expect(page.getByText('unavailable', {exact:true})).toBeVisible();
     await page.getByRole('button', {name:'Sign out'}).click();

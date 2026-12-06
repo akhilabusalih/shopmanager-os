@@ -1,14 +1,18 @@
 import concurrent.futures
+import gzip
 import json
 import os
 import secrets
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
@@ -18,7 +22,7 @@ from backend.monitoring.access import password_digest
 from backend.monitoring.app import API, make_app
 from backend.monitoring.config import atomic_json
 from backend.monitoring.events import EventSink, LocalLock
-from backend.monitoring.inspector import Inspector
+from backend.monitoring.providers.mongo import Inspector
 from backend.monitoring.instrumentation import RequestMonitoring
 from backend.monitoring.store import Store
 from backend.monitoring.supervisor import Supervisor
@@ -98,6 +102,14 @@ def test_endpoint_correlation_and_fail_open_error_reporting(monitoring, monkeypa
             raise RuntimeError("sentinel-token-personal-health-value")
         return {"ok": True}
 
+    router = APIRouter(prefix="/products")
+
+    @router.post("")
+    async def create_product():
+        return {"ok": True}
+
+    app.include_router(router, prefix="/api")
+
     operation = "a" * 32
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/api/invoices/redact-me?email=sentinel@example.com",
@@ -105,6 +117,8 @@ def test_endpoint_correlation_and_fail_open_error_reporting(monitoring, monkeypa
         assert response.status_code == 200 and len(response.headers["X-Request-ID"]) == 32
         error = client.get("/api/invoices/unhandled", headers={"X-Shop-Operation-ID": operation})
         assert error.status_code == 500 and len(error.headers["X-Request-ID"]) == 32
+        response = client.post("/api/products", headers={"X-Shop-Operation-ID": operation})
+        assert response.status_code == 200
         monkeypatch.setattr(events, "sink", lambda role: (_ for _ in ()).throw(OSError("injected sink failure")))
         assert client.get("/api/invoices/ordinary").status_code == 200
     events._sinks["backend"].close()
@@ -114,6 +128,7 @@ def test_endpoint_correlation_and_fail_open_error_reporting(monitoring, monkeypa
         rows = store.query(trace=operation)
         raw = json.dumps(rows)
         assert any(row["details"].get("route") == "/api/invoices/{reference}" for row in rows)
+        assert any(row["details"].get("route") == "/api/products" and row["category"] == "business" for row in rows)
         assert any(row["event"] == "api.request" and row["details"]["status"] == 500 for row in rows)
         assert "redact-me" not in raw and "sentinel" not in raw
     finally:
@@ -227,15 +242,106 @@ def test_local_single_instance_lock(tmp_path):
     LocalLock(path).close()
 
 
+def test_overloaded_writer_preserves_unique_and_correlated_faults(monitoring, monkeypatch):
+    gate = threading.Event()
+    run = EventSink._run
+
+    def paused(writer):
+        if gate.wait(5):
+            run(writer)
+
+    monkeypatch.setattr(EventSink, "_run", paused)
+    writer = EventSink(monitoring, "backend", free_floor=0)
+    operation = "a" * 32
+    try:
+        for _ in range(1000):
+            writer.emit("application", "ERROR", "backend.fixture", "fixture.repeated")
+        writer.emit("business", "ERROR", "backend.fixture", "fixture.unique", operation=operation, stage="stock")
+        writer.emit("crash", "CRITICAL", "backend.fixture", "fixture.critical")
+    finally:
+        gate.set()
+        writer.close()
+    store = Store(monitoring, free_floor=0)
+    try:
+        store.ingest()
+        assert [row["event"] for row in store.query(trace=operation)] == ["fixture.unique"]
+        assert store.query(level="CRITICAL")[0]["event"] == "fixture.critical"
+        assert writer.counters["coalesced_overflow"] > 800
+        assert writer.counters["drop_error"] == 0
+    finally:
+        store.close()
+
+
+def test_retained_archive_is_authenticated_paginated_and_independent_of_index(monitoring, monkeypatch):
+    credential(monitoring)
+    writer = EventSink(monitoring, "backend", free_floor=0)
+    operation = "b" * 32
+    for _ in range(3):
+        writer.emit("business", "ERROR", "backend.fixture", "fixture.archived", operation=operation)
+    writer.close()
+    segment = next((monitoring / "logs" / "backend" / "error").glob("*.jsonl"))
+    compressed = segment.with_suffix(".jsonl.gz")
+    compressed.write_bytes(gzip.compress(segment.read_bytes()))
+    segment.unlink()
+    app = make_app(monitoring)
+    monkeypatch.setattr(app.state.monitor, "start_worker", lambda: None)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get(API + "/archives").status_code == 401
+        assert client.post(API + "/login", json={"password": PASSWORD}, headers={"Origin": ORIGIN}).is_success
+        assert not (monitoring / "state" / "search.sqlite3").exists()
+        listing = client.get(API + "/archives").json()
+        assert listing["items"][0]["compressed"] is True
+        url = API + "/archives/" + listing["items"][0]["id"]
+        page = client.get(url, params={"limit": 2, "trace": operation, "level": "ERROR"}).json()
+        assert len(page["items"]) == 2
+        second = client.get(url, params={"offset": page["next"], "q": "fixture.archived"}).json()
+        assert len(second["items"]) == 1 and second["next"] is None
+        assert client.get(url, params={"offset": 1}).status_code == 400
+        assert client.get(API + "/archives/unlisted-file").status_code == 404
+
+
 def test_launcher_preserves_startup_failure_when_mongo_is_unavailable(monitoring):
     import sys
 
-    result = subprocess.run([sys.executable, "-m", "backend.monitoring.backend_start", "--port", "29996"],
-                            env={**os.environ, "MONGODB_URL": "mongodb://fixture_user:do_not_log@127.0.0.1:29997",
-                                 "MONGODB_DATABASE": "shopmanager_unreachable_monitor_fixture"},
-                            timeout=15, capture_output=True, check=False)
-    assert result.returncode != 0
-    assert b"do_not_log" not in result.stderr
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        monitor_port = unused.getsockname()[1]
+    environment = {**os.environ, "SHOP_MONITOR_PORT": str(monitor_port), "SHOP_MONITOR_EXTERNAL": "0",
+                   "MONGODB_URL": "mongodb://fixture_user:do_not_log@127.0.0.1:29997",
+                   "MONGODB_DATABASE": "shopmanager_unreachable_monitor_fixture"}
+    dashboard = f"http://127.0.0.1:{monitor_port}/monitor/"
+
+    def ready():
+        try:
+            with urlopen(dashboard, timeout=0.3) as response:
+                return response.status == 200
+        except (OSError, URLError):
+            return False
+
+    try:
+        result = subprocess.run([sys.executable, "-m", "backend.monitoring.backend_start", "--port", "29996"],
+                                env=environment, timeout=20, capture_output=True, check=False)
+        assert result.returncode != 0
+        assert b"do_not_log" not in result.stderr
+        deadline = time.monotonic() + 8
+        while not ready() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert ready()
+        owner_file = monitoring / "state" / "application-monitor.json"
+        owner = json.loads(owner_file.read_text())
+        from backend.monitoring.app_lifecycle import ApplicationMonitor
+
+        other = ApplicationMonitor()
+        other.start(29996)
+        assert other.child is None and json.loads(owner_file.read_text()) == owner
+    finally:
+        subprocess.run([sys.executable, "-m", "backend.monitoring", "stop-local"], env=environment,
+                       timeout=10, capture_output=True, check=False)
+        deadline = time.monotonic() + 8
+        owner_file = monitoring / "state" / "application-monitor.json"
+        while owner_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not ready() and not owner_file.exists()
     store = Store(monitoring, free_floor=0)
     try:
         store.ingest()

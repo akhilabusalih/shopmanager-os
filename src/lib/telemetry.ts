@@ -74,11 +74,12 @@ export function startTelemetry() {
 }
 
 export function printReport() {
-  reportEvent("frontend.print", {stage: "report", outcome: "requested"});
   try {
     window.print();
-  } catch (error) {
-    reportEvent("frontend.print_failed", {stage: "report"});
-    throw error;
+  } catch {
+    reportEvent("frontend.print_failed", {stage: "report", reason: "invocation"});
+    return false;
   }
+  reportEvent("frontend.print", {stage: "report", outcome: "requested"});
+  return true;
 }

@@ -27,7 +27,7 @@ from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeo
 
 from backend.config.settings import get_settings
 from backend.monitoring.events import emit
-from backend.monitoring.instrumentation import DatabaseCommands
+from backend.monitoring.providers.mongo import DatabaseCommands
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -182,6 +182,7 @@ async def verify_database_connection() -> dict[str, Any]:
             "version": version,
             "replica_set": repl_set_name,
             "is_replica_set": is_repl_set,
+            "transaction_ready": bool(is_repl_set and hello_doc.get("isWritablePrimary")),
         }
 
     except Exception as exc:

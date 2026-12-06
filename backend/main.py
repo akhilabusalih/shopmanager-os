@@ -38,6 +38,7 @@ import asyncio
 import os
 import time
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -52,6 +53,7 @@ from backend.config.database import (
 from backend.config.settings import get_settings
 from backend.monitoring.events import emit, enabled, install_safe_logging
 from backend.monitoring.instrumentation import RequestMonitoring, backend_heartbeat, flush_metrics
+from backend.monitoring.providers.mongo import describe_startup, probe
 from backend.shared.middleware.error_handler import register_exception_handlers
 
 # ── Module routers (Phase 1) ──────────────────────────────────────────────────
@@ -98,8 +100,7 @@ async def lifespan(app: FastAPI):
     try:
         # Pre-flight database connectivity verification
         db_status = await verify_database_connection()
-        emit("database", "INFO", __name__, "database.probe", component="database", outcome="connected",
-             replica=db_status.get("is_replica_set", False), duration_ms=db_status.get("ping_ms"))
+        describe_startup(db_status)
         emit("application", "INFO", __name__, "backend.stage", stage=stage,
              duration_ms=(time.perf_counter() - stage_start) * 1000)
         stage, stage_start = "indexes", time.perf_counter()
@@ -117,7 +118,7 @@ async def lifespan(app: FastAPI):
         emit("application", "INFO", __name__, "backend.ready", duration_ms=(time.perf_counter() - t0) * 1000,
              version=settings.APP_VERSION, mode=settings.ENVIRONMENT, pid=os.getpid())
         if enabled():
-            heartbeat = asyncio.create_task(backend_heartbeat(get_mongo_client()))
+            heartbeat = asyncio.create_task(backend_heartbeat(partial(probe, get_mongo_client())))
         yield
 
     except DatabaseConnectionError as problem:
