@@ -5,6 +5,7 @@ const sections = {overview:"Overview", logs:"Application logs", reliability:"Rel
   backup:"Backup and restore health", settings:"Monitoring settings", trace:"Operation trace"};
 let csrf, timer, view, loading = false, logBefore = null, logAfter = null, databaseCursor = null;
 let filters = new URLSearchParams();
+let visibleEvents = [];
 
 function node(tag, text, classes) {
   const result = document.createElement(tag);
@@ -73,6 +74,17 @@ function eventTable(items) {
     return [date(item.at), item.level, item.event, item.module, details];
   }));
 }
+function meter(value, maximum, title) {
+  if (!maximum) return node("span", "—");
+  const wrapper = node("span");
+  const chart = node("meter");
+  chart.min = 0;
+  chart.max = maximum;
+  chart.value = value;
+  chart.setAttribute("aria-label", title);
+  wrapper.append(chart, node("span", percentage(value / maximum)));
+  return wrapper;
+}
 function signIn() {
   csrf = null;
   clearInterval(timer);
@@ -104,6 +116,7 @@ function navigate() {
   byId("controls").replaceChildren();
   byId("notice").textContent = "";
   logBefore = logAfter = databaseCursor = null;
+  visibleEvents = [];
   filters = new URLSearchParams();
   if (view === "trace") filters.set("trace", selection || "");
   if (view === "logs") logControls();
@@ -145,7 +158,7 @@ function logControls() {
 async function download(format) {
   try {
     const response = await request("/export", {method:"POST", body:JSON.stringify({
-      format, category:filters.get("category"), level:filters.get("level"),
+      format, ...Object.fromEntries(filters),
     })});
     const blob = await response.blob();
     const link = node("a");
@@ -191,15 +204,18 @@ async function contentFor(current, auto) {
     const ready = result.backend_ready;
     if (ready) fragment.append(node("p", `Backend ${ready.details.version || "version unknown"} · ${ready.details.mode || "environment unknown"} · Ready at ${date(ready.at)}`));
     fragment.append(button("Download diagnostic report", () => download("report")));
+    fragment.append(node("h2", "Recent warnings and errors"), eventTable(result.recent || []));
     fragment.append(node("h2", "Monitoring self-health"), node("pre", JSON.stringify(result.monitor, null, 2), "panel"));
   } else if (current === "logs") {
     const params = new URLSearchParams(filters);
     if (logBefore !== null) params.set("before", logBefore);
-    // Refresh the bounded newest page to keep live rows stable while filters are active.
+    const incremental = auto && logBefore === null && logAfter !== null;
+    if (incremental) params.set("after", logAfter);
     const {items} = await data(`/logs?${params}`);
-    logAfter = items[0]?.seq ?? logAfter;
-    fragment.append(eventTable(items));
-    if (items.length) fragment.append(button("Older events", () => { logBefore = items.at(-1).seq; load(); }));
+    visibleEvents = incremental ? [...items.reverse(), ...visibleEvents].slice(0, 100) : items;
+    logAfter = visibleEvents[0]?.seq ?? null;
+    fragment.append(eventTable(visibleEvents));
+    if (visibleEvents.length) fragment.append(button("Older events", () => { logBefore = visibleEvents.at(-1).seq; load(); }));
   } else if (current === "trace" || current === "startup") {
     const suffix = current === "trace" ? `/trace/${encodeURIComponent(filters.get("trace"))}` : "/startup";
     fragment.append(eventTable((await data(suffix)).items));
@@ -217,8 +233,11 @@ async function contentFor(current, auto) {
       card("Reliability score", result.score ?? "Insufficient evidence"), card("Confirmed crashes", result.crashes),
       card("Mean time to recovery", units(result.mttr_seconds, "s"), `${result.mttr_samples} verified outages`),
       card("Mean time between failures", units(result.mtbf_seconds, "s"), `${result.mtbf_samples} intervals`));
-    fragment.append(cards, node("h2", "Daily availability evidence"), table(["Shop date", "Available (s)", "Unavailable (s)", "Unknown (s)"],
-      Object.entries(result.daily).map(([day, row]) => [day, row.available, row.unavailable, row.unknown])),
+    fragment.append(cards, node("h2", "Daily availability evidence"),
+      table(["Shop date", "Availability", "Unavailable (s)", "Unknown (s)", "Incidents", "Crashes"],
+      Object.entries(result.daily).map(([day, row]) => [day,
+        meter(row.available, row.available + row.unavailable, `Availability on ${day}`),
+        row.unavailable, row.unknown, row.incidents, row.crashes])),
       node("h2", "Incidents"), table(["Detected", "Component", "Event", "Occurrences", "Recovery", "Evidence"],
         result.incidents.map(row => {
           const evidence = node("details");
@@ -288,6 +307,18 @@ async function contentFor(current, auto) {
       } catch (error) { byId("notice").textContent = error.message; }
     }));
     fragment.append(node("h2", "Log retention"), limits);
+    const [maintenanceField, maintenance] = field("Maintenance minutes", "number");
+    maintenance.value = "0";
+    const schedule = node("div", undefined, "panel");
+    schedule.append(node("p", result.pos_maintenance_until > Date.now()/1000
+      ? `Planned until ${date(result.pos_maintenance_until)}` : "No planned POS maintenance."),
+    maintenanceField, button("Set POS maintenance", async () => {
+      try {
+        await data("/pos-maintenance", {method:"POST", body:JSON.stringify({minutes:Number(maintenance.value)})});
+        load();
+      } catch (error) { byId("notice").textContent = error.message; }
+    }));
+    fragment.append(node("h2", "Planned POS downtime"), schedule);
   }
   return fragment;
 }

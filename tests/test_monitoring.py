@@ -3,12 +3,15 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pymongo import MongoClient
+from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
 from backend.monitoring import events
 from backend.monitoring.access import password_digest
@@ -180,6 +183,27 @@ def test_writer_queue_pressure_and_unavailable_storage(monitoring):
     assert not list(monitoring.rglob("*.jsonl"))
 
 
+def test_uncorrelated_error_bursts_preserve_first_and_last_evidence(monitoring, monkeypatch):
+    monkeypatch.setenv("SHOP_LOG_LEVEL", "ERROR")
+    writer = EventSink(monitoring, "backend", free_floor=0)
+    writer.emit("database", "INFO", "backend.database", "database.probe", outcome="connected", replica=True)
+    for _ in range(50):
+        writer.emit("backend", "ERROR", "backend.worker", "worker.failed", reason="io_failed")
+    writer.emit("crash", "CRITICAL", "backend.worker", "worker.shutdown")
+    writer.emit("crash", "CRITICAL", "backend.worker", "worker.shutdown")
+    writer.close()
+    store = Store(monitoring, free_floor=0)
+    try:
+        store.ingest()
+        failures = store.query(kind="worker.failed")
+        assert len(failures) < 10
+        assert sum(item["details"].get("count", 1) for item in failures) == 50
+        assert len(store.query(kind="worker.shutdown")) == 2
+        assert store.query(kind="database.probe")
+    finally:
+        store.close()
+
+
 @pytest.mark.asyncio
 async def test_inspector_scope_and_presentation(monkeypatch):
     inspector = Inspector()
@@ -201,6 +225,118 @@ def test_local_single_instance_lock(tmp_path):
     finally:
         first.close()
     LocalLock(path).close()
+
+
+def test_launcher_preserves_startup_failure_when_mongo_is_unavailable(monitoring):
+    import sys
+
+    result = subprocess.run([sys.executable, "-m", "backend.monitoring.backend_start", "--port", "29996"],
+                            env={**os.environ, "MONGODB_URL": "mongodb://fixture_user:do_not_log@127.0.0.1:29997",
+                                 "MONGODB_DATABASE": "shopmanager_unreachable_monitor_fixture"},
+                            timeout=15, capture_output=True, check=False)
+    assert result.returncode != 0
+    assert b"do_not_log" not in result.stderr
+    store = Store(monitoring, free_floor=0)
+    try:
+        store.ingest()
+        faults = store.query(level="CRITICAL")
+        assert any(event["event"] == "backend.failure" and event["details"]["stage"] == "mongodb" for event in faults)
+        assert "do_not_log" not in json.dumps(faults)
+    finally:
+        store.close()
+
+
+def test_supervisor_port_conflict_leaves_listener_owned(monitoring, monkeypatch):
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        chosen = occupied.getsockname()[1]
+        monkeypatch.setenv("SHOP_MONITOR_PORT", str(chosen))
+        supervisor = Supervisor(monitoring)
+        supervisor.launch()
+        assert supervisor.child is None and supervisor.status == "backoff"
+        assert supervisor.next_start - time.monotonic() > 295
+        with socket.create_connection(("127.0.0.1", chosen), timeout=1):
+            pass
+
+
+def test_reliability_uses_only_covered_slots_and_shows_gaps(monitoring):
+    store = Store(monitoring, free_floor=0)
+    at = int(time.time() // 15) * 15
+    try:
+        with store.db:
+            store.db.executemany("INSERT INTO slots VALUES (?,?)",
+                                 [(at-90, "available"), (at-75, "unavailable"),
+                                  (at-45, "unknown"), (at-30, "available"), (at-15, "maintenance")])
+        result = store.history_overview(at)
+        assert result["downtime_seconds"] == 15
+        assert result["availability"] == pytest.approx(2/3)
+        assert result["coverage"] == pytest.approx(3/5)
+        assert result["unknown_seconds"] == 30
+        assert result["score"] is None
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_inspector_with_real_mongodb_authorization(tmp_path):
+    executable = os.getenv("SHOP_MONITOR_TEST_MONGOD")
+    if not executable:
+        pytest.skip("Set SHOP_MONITOR_TEST_MONGOD to launch an isolated authenticated MongoDB instance")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        chosen = probe.getsockname()[1]
+    process = subprocess.Popen([executable, "--auth", "--bind_ip", "127.0.0.1", "--port", str(chosen),
+                                "--dbpath", str(tmp_path), "--logpath", str(tmp_path / "mongod.log")],
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    anonymous = MongoClient("127.0.0.1", chosen, serverSelectionTimeoutMS=500)
+    admin = None
+    inspector = Inspector()
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                anonymous.admin.command("hello")
+                break
+            except ServerSelectionTimeoutError:
+                if time.monotonic() >= deadline or process.poll() is not None:
+                    raise
+        password, reader_password = secrets.token_hex(16), secrets.token_hex(16)
+        anonymous.admin.command("createUser", "testRoot", pwd=password, roles=["root"])
+        admin = MongoClient("127.0.0.1", chosen, username="testRoot", password=password, authSource="admin")
+        name = "shopmanager_monitor_isolated"
+        db = admin[name]
+        db.command("createRole", "reader", privileges=[
+            {"resource":{"db":name,"collection":collection}, "actions":["find","collStats"]}
+            for collection in ("products","inventory_logs","invoices","customers")], roles=[])
+        db.command("createUser", "inspector", pwd=reader_password, roles=["reader"])
+        db.customers.insert_one({"_id":"raw_customer_ref","name":"Fixture Customer","phone":"123456789",
+                                 "email":"fixture@example.test","state":"Delhi"})
+        db.invoices.insert_one({"_id":"raw_invoice_ref","invoice_no":"MASK_ME","customer_name":"Fixture Customer",
+                                "items":[{"qty":2,"private":"secret_sentinel"}]*30})
+        inspector.uri = f"mongodb://inspector:{reader_password}@127.0.0.1:{chosen}/{name}"
+        inspector.name = name
+        inspector.advanced = True
+        customers = await inspector.browse("customers", None, 1)
+        invoices = await inspector.browse("invoices", None, 1)
+        assert customers["items"][0]["display_name"] == "F" + chr(0x2022) * 3
+        assert "raw_customer_ref" not in str(customers)
+        assert invoices["items"][0]["line_count"] == 30 and len(invoices["items"][0]["quantities"]) == 25
+        assert not any(raw in str(customers) + str(invoices) for raw in (
+            "123456789", "example.test", "MASK_ME", "secret_sentinel"))
+        assert (await inspector.basic())["state"] == "connected"
+        assert (await inspector.browse("customers", customers["next"], 1))["items"] == []
+        with pytest.raises(OperationFailure) as denied:
+            await inspector.client[name].customers.insert_one({"_id":"isolated_write_check"})
+        assert denied.value.code == 13
+    finally:
+        await inspector.close()
+        anonymous.close()
+        if admin:
+            admin.close()
+        process.terminate()
+        process.wait(timeout=10)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object process integration")

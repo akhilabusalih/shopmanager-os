@@ -21,8 +21,10 @@ def provision(root):
     if password != getpass.getpass("Confirm monitoring password: "):
         raise ValueError("Passwords did not match.")
     salt = secrets.token_hex(24)
+    generation = secrets.token_hex(16)
     atomic_json(root / "state" / "administrator.json",
-                {"salt": salt, "hash": password_digest(password, salt), "generation": secrets.token_hex(16)})
+                {"salt": salt, "hash": password_digest(password, salt), "generation": generation})
+    atomic_json(root / "state" / "credential-change.json", {"generation": generation, "at": time.time()})
 
 
 class Access:

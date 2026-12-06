@@ -4,6 +4,7 @@ import csv
 import hmac
 import io
 import json
+import math
 import os
 import sqlite3
 import time
@@ -184,19 +185,23 @@ def make_app(root=None, monitor_port=None):
     @app.post(TELEMETRY, status_code=204)
     async def intake(request: Request):
         if request.headers.get("origin") not in origins:
+            monitor.telemetry["rejected_requests"] += 1
             raise HTTPException(403, "Origin rejected")
         minute = int(time.monotonic() / 60)
         if minute != limits["minute"]:
             limits["minute"], limits["telemetry"] = minute, 0
         limits["telemetry"] += 1
         if limits["telemetry"] > 180:
+            monitor.telemetry["rejected_requests"] += 1
             raise HTTPException(429, "Telemetry limit reached")
         payload = await read_json(request, 4096)
         batch = payload.get("events")
         if not isinstance(batch, list) or not 1 <= len(batch) <= 12:
+            monitor.telemetry["rejected_requests"] += 1
             raise HTTPException(400, "Expected a bounded event list")
         for event in batch:
             if not isinstance(event, dict) or not isinstance(event.get("name"), str) or event["name"] not in BROWSER_EVENTS:
+                monitor.telemetry["rejected_requests"] += 1
                 raise HTTPException(400, "Unknown browser event")
         for event in batch:
             category, level = BROWSER_EVENTS[event["name"]]
@@ -206,6 +211,7 @@ def make_app(root=None, monitor_port=None):
                 detail[key] = event.get(key)
             emit(category, level, "browser", event["name"], role="monitor",
                  request=correlation(event.get("request")), operation=correlation(event.get("operation")), **detail)
+        monitor.telemetry["accepted"] += len(batch)
         return Response(status_code=204)
 
     @app.get(API + "/overview", dependencies=[Depends(require_admin)])
@@ -341,9 +347,22 @@ def make_app(root=None, monitor_port=None):
         store = monitor.store
         if not store:
             raise HTTPException(503, "Waiting for the local index")
+        filters = {key: identifier(payload.get(key), None) for key in ("category", "level", "module", "kind")}
+        for key in ("start", "end"):
+            if payload.get(key) is not None:
+                try:
+                    value = float(payload[key])
+                    if not math.isfinite(value):
+                        raise ValueError
+                    filters[key] = value
+                except (ValueError, TypeError, OverflowError):
+                    raise HTTPException(400, "Invalid timestamp filter") from None
+        search = payload.get("q")
+        if isinstance(search, str):
+            filters["text"] = search[:80]
+
         def build():
-            rows = store.query(limit=1000, category=identifier(payload.get("category"), None),
-                               level=identifier(payload.get("level"), None))
+            rows = store.query(limit=1000, **filters)
             if fmt == "report":
                 data = {"created_at": time.time(), "overview": monitor.dashboard(),
                         "reliability": store.history_overview(), "performance": store.performance(), "recent": rows[:50]}
@@ -366,8 +385,24 @@ def make_app(root=None, monitor_port=None):
     async def current_settings():
         config = settings(root)
         return {"debug": config.get("debug", {}), "modules": sorted(DEBUG_MODULES), "advanced": inspector.advanced,
+                "pos_maintenance_until": config.get("pos_maintenance_until"),
                 "retention": {lane: {"mib": config.get(f"{lane}_mib", size), "days": config.get(f"{lane}_days", days)}
                               for lane, (size, days) in DEFAULT_LIMITS.items()}}
+
+    @app.post(API + "/pos-maintenance", dependencies=[Depends(require_write)])
+    async def pos_maintenance(request: Request):
+        payload = await read_json(request, 1024)
+        minutes = payload.get("minutes")
+        if type(minutes) is not int or not 0 <= minutes <= 1440:
+            raise HTTPException(400, "Enter 0 to clear maintenance, or 1 to 1440 minutes")
+        config = settings(root)
+        config["pos_maintenance_until"] = time.time() + minutes * 60 if minutes else 0
+        try:
+            atomic_json(root / "config" / "settings.json", config)
+        except OSError:
+            raise HTTPException(503, "Settings storage is unavailable") from None
+        audit("monitor.pos_maintenance_change", count=minutes)
+        return {"until": config["pos_maintenance_until"]}
 
     @app.post(API + "/retention", dependencies=[Depends(require_write)])
     async def retention(request: Request):

@@ -8,7 +8,7 @@ import threading
 import time
 
 from .config import MIB, number, settings
-from .events import emit, sink
+from .events import correlation, emit, sink
 from .instrumentation import process_sample
 from .store import Store
 
@@ -72,6 +72,7 @@ class Monitor:
         self.witness = None
         self.start = time.monotonic()
         self.next_device_check = 0.0
+        self.telemetry = {"accepted": 0, "rejected_requests": 0}
 
     def start_worker(self):
         self.thread = threading.Thread(target=self._run, daemon=True, name="monitor-index")
@@ -174,6 +175,8 @@ class Monitor:
 
     def _observe(self):
         api, api_source = self._backend()
+        maintenance_until = settings(self.root).get("pos_maintenance_until", 0)
+        planned = type(maintenance_until) in (int, float) and maintenance_until > time.time()
         probe = self._latest("database.probe")
         details = probe["details"] if probe else {}
         mongo = ("unknown" if not probe else "unavailable" if details.get("outcome") != "connected"
@@ -187,8 +190,11 @@ class Monitor:
             if code is not None:
                 last_stop = self._latest("backend.stop", age=None)
                 if not last_stop or last_stop["boot"] != self.from_boot:
-                    self._event("crash", "CRITICAL", "backend.unclean_exit", component="backend",
-                                reason="observed_process_exit", exit_code=code)
+                    if planned:
+                        self._event("application", "INFO", "backend.maintenance_exit", planned=True, exit_code=code)
+                    else:
+                        self._event("crash", "CRITICAL", "backend.unclean_exit", component="backend",
+                                    reason="observed_process_exit", exit_code=code)
                 self.witness.close()
                 self.witness = None
         if worker and worker["boot"] != self.from_boot and api == "available":
@@ -218,9 +224,16 @@ class Monitor:
         self.observed = result
         self.free = shutil.disk_usage(self.root).free
         self._event("diagnostics", "INFO", "shop.observation", slot=int(time.time() // 15) * 15,
-                    outcome=result["shop"]["confirmed"] or "unknown")
+                    outcome="maintenance" if planned else result["shop"]["confirmed"] or "unknown")
         self._event("performance", "INFO", "monitor.sample", **process_sample())
         self._event("diagnostics", "INFO", "monitor.canary")
+        change_path = self.root / "state" / "credential-change.json"
+        generation = correlation(file_state(change_path).get("generation"))
+        if generation and self.store:
+            if self.store.query(kind="monitor.credential_rotated", trace=generation, limit=1):
+                change_path.unlink(missing_ok=True)
+            else:
+                self._event("security", "INFO", "monitor.credential_rotated", operation=generation)
         writer = sink("monitor")
         critical = writer.snapshot()["counts"].get("drop_critical", 0)
         if critical > getattr(self, "critical_drops", 0):
@@ -270,12 +283,17 @@ class Monitor:
             stamp = record.get("observed_at")
             if stamp and time.time() - stamp > 90:
                 observed[key] = {**record, "status": "unknown", "confirmed": None}
-        return {"components": observed, "backend_ready": ready, "monitor": {
+        recent = ([item for level in ("CRITICAL", "ERROR", "WARNING")
+                   for item in store.query(level=level, limit=5)] if store else [])
+        return {"components": observed, "backend_ready": ready, "recent": sorted(
+            recent, key=lambda item: item["at"], reverse=True)[:10], "monitor": {
             "status": state, "uptime_seconds": round(time.monotonic() - self.start),
             "writer": writer, "backend_writer": backend_writer, "supervisor": supervisor,
             "disk_free": self.free, "index_errors": self.index_errors, "checkpoint_at": checkpoint,
             "invalid_events": store.invalid if store else None, "indexed_events": store.indexed if store else None,
             "last_indexed_at": store.last_indexed_at if store else None,
             "ingestion_ms": store.ingest_ms if store else None, "recovered_from": store.restored_at if store else None,
-            "recovery_ms": store.recovery_ms if store else None, "missing_replay_segments": store.missing if store else None,
+            "recovery_ms": store.recovery_ms if store else None,
+            "checkpoint_segments_no_longer_present": store.missing if store else None,
+            "browser_intake": dict(self.telemetry),
         }}

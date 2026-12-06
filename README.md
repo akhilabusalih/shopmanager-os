@@ -37,6 +37,8 @@ Frontend business records use the API. Browser storage contains the token, prefe
 
 ## Checks
 
+The standalone local monitoring dashboard, event storage, and Windows service setup are documented in [Monitoring](docs/MONITORING.md).
+
 ```sh
 npm run build
 npm test

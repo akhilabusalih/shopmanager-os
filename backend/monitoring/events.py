@@ -22,6 +22,11 @@ from .config import MIB, atomic_json, home, raw_limits, settings
 REQUEST_ID = contextvars.ContextVar("monitor_request_id", default=None)
 OPERATION_ID = contextvars.ContextVar("monitor_operation_id", default=None)
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
+HEALTH_EVENTS = frozenset((
+    "backend.ready", "backend.stop", "database.probe", "frontend.heartbeat", "frontend.network",
+    "monitor.canary", "shop.observation", "process.sample", "monitor.sample", "api.metric", "mongo.metric",
+    "component.failed", "component.recovered", "backup.generate", "backup.restore", "migration.import",
+))
 LANES = {"DEBUG": "debug", "INFO": "routine", "WARNING": "routine", "ERROR": "error", "CRITICAL": "critical"}
 CATEGORIES = frozenset(("application", "backend", "database", "frontend", "hardware", "security",
                         "network", "performance", "business", "crash", "diagnostics"))
@@ -49,7 +54,9 @@ def correlation(value):
 def safe_details(values):
     result = {}
     for key, value in values.items():
-        if key in WORDS and identifier(value, None):
+        if key == "version" and isinstance(value, str) and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,31}", value):
+            result[key] = value
+        elif key in WORDS and identifier(value, None):
             result[key] = value
         elif key in NUMBERS and type(value) in (int, float) and math.isfinite(value) and abs(value) < 10**16:
             result[key] = round(value, 3)
@@ -111,6 +118,7 @@ class EventSink:
         self.halt = threading.Event()
         self.counters = Counter()
         self.open_files = {}
+        self.repeats = {}
         self.last_write = None
         self.last_fallback = 0.0
         self.emergency = None
@@ -125,7 +133,8 @@ class EventSink:
 
     def emit(self, category, level, module, name, *, error=None, request=None, operation=None, **details):
         if level != "DEBUG" or self.allows_debug(module):
-            if LEVELS.get(level, 0) < self.threshold and level != "DEBUG":
+            if (LEVELS.get(level, 0) < self.threshold and level != "DEBUG"
+                    and name not in HEALTH_EVENTS and category != "security"):
                 return
             event = {
                 "schema": 1, "id": uuid.uuid4().hex, "at": time.time(), "level": level,
@@ -221,9 +230,8 @@ class EventSink:
             self.open_files[lane] = entry
         entry[1].write(encoded)
         entry[3] += len(encoded)
-        if lane in ("error", "critical"):
-            entry[1].flush()
         if lane == "critical":
+            entry[1].flush()
             os.fsync(entry[1].fileno())
         self.counters["written"] += 1
         self.last_write = event["at"]
@@ -232,6 +240,40 @@ class EventSink:
         path, handle, *_ = self.open_files.pop(lane)
         handle.close()
         path.replace(path.with_suffix(".jsonl"))
+
+    def _persist(self, event):
+        try:
+            self._write(event)
+        except OSError:
+            self.counters["write_errors"] += 1
+            self.counters[f"drop_{event['level'].lower()}"] += 1
+            if event["level"] in ("CRITICAL", "ERROR"):
+                self._fallback(event)
+
+    def _write_or_coalesce(self, event):
+        # Correlated, audit, and critical evidence remains individually searchable.
+        if event["request"] or event["operation"] or event["category"] == "security" or (
+                event["level"] not in ("WARNING", "ERROR") and not (
+                    event["level"] == "DEBUG" and not event["details"])):
+            self._persist(event)
+            return
+        key = (event["level"], event["module"], event["event"], event.get("error", {}).get("type"),
+               event["details"].get("reason"), event["details"].get("command"))
+        if key in self.repeats:
+            count, _ = self.repeats[key]
+            self.repeats[key] = (count + 1, event)
+            self.counters["coalesced"] += 1
+            return
+        if len(self.repeats) < 128:
+            self.repeats[key] = (0, None)
+        self._persist(event)
+
+    def _flush_repeats(self):
+        for count, last in self.repeats.values():
+            if last:
+                last["details"] = {**last["details"], "count": count, "outcome": "repeated"}
+                self._persist(last)
+        self.repeats.clear()
 
     def _run(self):
         lease = None
@@ -259,19 +301,14 @@ class EventSink:
                             event = pending.get_nowait()
                         except queue.Empty:
                             break
-                        try:
-                            self._write(event)
-                        except OSError:
-                            self.counters["write_errors"] += 1
-                            self.counters[f"drop_{event['level'].lower()}"] += 1
-                            if event["level"] in ("CRITICAL", "ERROR"):
-                                self._fallback(event)
+                        self._write_or_coalesce(event)
                 for entry in self.open_files.values():
                     entry[1].flush()
                 if not (self.normal.empty() and self.priority.empty()):
                     self.wake.set()
                 if time.monotonic() >= next_housekeeping:
                     next_housekeeping = time.monotonic() + 5
+                    self._flush_repeats()
                     self._housekeeping()
         except OSError:
             self.counters["write_errors"] += 1
@@ -279,6 +316,7 @@ class EventSink:
         finally:
             self.ready = False
             if lease:
+                self._flush_repeats()
                 for lane in list(self.open_files):
                     try:
                         self._seal(lane)

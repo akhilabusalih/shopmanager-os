@@ -459,7 +459,7 @@ class Store:
             begin = datetime.combine(current, midnight.min, zone).timestamp()
             end = datetime.combine(following, midnight.min, zone).timestamp()
             daily[current.isoformat()] = {"available": 0, "unavailable": 0, "unknown": max(
-                0, round(min(end, now) - max(begin, boundary))), "maintenance": 0}
+                0, round(min(end, now) - max(begin, boundary))), "maintenance": 0, "incidents": 0, "crashes": 0}
             current = following
         counts = {"available": 0, "unavailable": 0, "maintenance": 0}
         for at, status in slots:
@@ -473,6 +473,11 @@ class Store:
         known = counts["available"] + counts["unavailable"]
         coverage = min(1, known / eligible) if eligible else None
         crashes = sum(item["kind"] == "backend.unclean_exit" for item in incidents)
+        for item in incidents:
+            date = datetime.fromtimestamp(item["started"], zone).date().isoformat()
+            if date in daily:
+                daily[date]["incidents"] += 1
+                daily[date]["crashes"] += item["kind"] == "backend.unclean_exit"
         critical = sum(json.loads(item["evidence"])["level"] == "CRITICAL" and
                        item["kind"] != "backend.unclean_exit" for item in incidents)
         shop = sorted((item for item in incidents if item["component"] == "shop"), key=lambda item: item["started"])

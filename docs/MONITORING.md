@@ -45,6 +45,8 @@ python -m backend.monitoring restart
 
 Stop enters timed maintenance, during which automatic intervention pauses. Restart clears maintenance and requests a graceful child restart. Start the registered supervisor task through Task Scheduler if the task was disabled or explicitly stopped. The supervisor checks process identity and uses bounded retry delays. A port conflict is reported for operator action. The watchdog verifies the supervisor belongs to the registered task before requesting task recovery.
 
+Use **Settings → Planned POS downtime** for maintenance on the POS backend or database while leaving the monitor running. The dashboard continues to record observations during the recorded interval and excludes that interval from the availability denominator.
+
 To reset a forgotten monitoring password, run `python -m backend.monitoring provision` with access to the protected monitoring directory. The command prompts without echo, replaces the credential generation, and invalidates existing monitoring sessions. It uses neither the POS password nor its recovery key.
 
 For an upgrade, enter maintenance, wait for the child to exit, stop the supervisor task, and deploy the replacement binaries and scripts in their protected directories. Preserve the monitoring root and credential files. Re-register tasks through the installer only if the task definitions or protected runner changed. Retain the previous application binaries for rollback. If a search index from a newer version cannot be used after rollback, preserve the raw event and history directories for an operator-led rebuild.

@@ -70,7 +70,6 @@ def main():
         Supervisor(root).run()
     elif args.action == "provision":
         provision(root)
-        emit("security", "INFO", __name__, "monitor.credential_rotated", role="supervisor")
     elif args.action == "status":
         print(file_state(root / "state" / "supervisor.json"))
     else:

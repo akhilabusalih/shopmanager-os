@@ -39,7 +39,7 @@ details { min-width: 6rem; }
 summary { cursor: pointer; font-weight: 550; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; color: #324a66; font-size: .83rem; }
 .muted { color: #536578; }
-.bar { display: inline-block; height: .8rem; background: #6391c6; min-width: 2px; vertical-align: middle; margin-left: .4rem; }
+meter { width: 6.5rem; vertical-align: middle; margin-right: .4rem; }
 @media (max-width: 710px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   nav { display: flex; flex-wrap: wrap; border-right: 0; padding: .6rem .8rem; border-bottom: 1px solid #dbe3ed; }
