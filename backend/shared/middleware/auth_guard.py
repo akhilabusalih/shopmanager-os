@@ -7,6 +7,7 @@ unlocked session. Database state, never browser flags, enforces this boundary.
 from __future__ import annotations
 
 import logging
+from backend.monitoring.events import emit
 import hashlib
 from typing import Annotated
 
@@ -45,6 +46,7 @@ class AuthenticatedUser(BaseModel):
     expires_at: int = 0
     locked: bool = False
     token_version: int = 0  # Default 0 for backwards-compat with tokens without `tv`
+    role: str = "operator"
 
 
 async def get_current_session(
@@ -62,7 +64,7 @@ async def get_current_session(
     @raises HTTPException: 401 if token is missing, expired, or invalid.
     """
     if credentials is None:
-        logger.warning("Request received without Authorization header.")
+        emit("security", "WARNING", __name__, "auth.denied", reason="missing")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required. Please log in.",
@@ -103,14 +105,15 @@ async def get_current_session(
             user_id=user_id,
             username=username,
             token_version=token_version,
+            role=user["role"] if user.get("role") in ("admin", "administrator") else "operator",
         )
 
     except jwt.ExpiredSignatureError:
-        logger.info("Expired JWT token received.")
+        emit("security", "WARNING", __name__, "auth.denied", reason="expired")
         raise TokenExpiredException()
 
-    except jwt.InvalidTokenError as exc:
-        logger.warning("Invalid JWT token received: %s", exc)
+    except jwt.InvalidTokenError:
+        emit("security", "WARNING", __name__, "auth.denied", reason="invalid")
         raise InvalidTokenException()
 
 
@@ -118,5 +121,6 @@ async def get_current_user(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_session)],
 ) -> AuthenticatedUser:
     if current_user.locked:
+        emit("security", "WARNING", __name__, "auth.denied", reason="locked")
         raise HTTPException(status_code=423, detail="Session is locked. Enter your passcode to continue.")
     return current_user

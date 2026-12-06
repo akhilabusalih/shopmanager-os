@@ -5,6 +5,7 @@ ShopManager OS — Product Service
 from typing import Sequence
 from uuid import UUID
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.products.dto import ProductCreate, ProductStockUpdate, ProductUpdate
 from backend.modules.products.models import Product
 from backend.modules.products.repository import ProductRepository
@@ -15,6 +16,7 @@ class ProductService:
     def __init__(self, repository: ProductRepository):
         self.repository = repository
 
+    @observe("business", "product.create")
     async def create_product(self, data: ProductCreate) -> Product:
         product = Product(
             description=data.description,
@@ -37,6 +39,7 @@ class ProductService:
             raise NotFoundException("Product not found")
         return product
 
+    @observe("business", "product.update")
     async def update_product(self, product_id: UUID, data: ProductUpdate) -> Product:
         product = await self.get_product(product_id)
         
@@ -67,6 +70,7 @@ class ProductService:
         await run_transaction(self.repository.db, update)
         return await self.get_product(product_id)
 
+    @observe("business", "inventory.adjust")
     async def adjust_stock(self, product_id: UUID, data: ProductStockUpdate) -> Product:
         """
         Adjust stock levels.
@@ -88,10 +92,12 @@ class ProductService:
         await run_transaction(self.repository.db, adjust)
         return await self.get_product(product_id)
 
+    @observe("business", "product.delete")
     async def delete_product(self, product_id: UUID) -> None:
         product = await self.get_product(product_id)
         await self.repository.delete(product)
 
+    @observe("business", "product.export")
     async def export_products(self, q: str | None = None) -> str:
         import csv
         import io

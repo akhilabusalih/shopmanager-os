@@ -39,6 +39,7 @@ from backend.modules.diagnostics.dto import (
 )
 from backend.modules.diagnostics.redaction import mask_mongo_uri
 from backend.modules.diagnostics.repository import DiagnosticRepository
+from backend.monitoring.events import emit, safe_details
 from backend.shared.database.mongo_model import convert_from_bson_types, convert_to_bson_types
 
 logger = logging.getLogger(__name__)
@@ -89,13 +90,7 @@ class DiagnosticService:
         message: str,
         details: Optional[dict[str, Any]] = None,
     ) -> None:
-        await self.repo.write_log(
-            category=category,
-            severity=severity,
-            module=module,
-            message=message,
-            details=details,
-        )
+        emit("diagnostics", severity, module, "diagnostics.event", **safe_details(details or {}))
 
     async def get_health(self) -> DiagnosticHealthResponse:
         masked_uri = mask_mongo_uri(settings.MONGODB_URL)
@@ -163,8 +158,8 @@ class DiagnosticService:
                 category=doc.category,
                 severity=doc.severity,
                 module=doc.module,
-                message=doc.message,
-                details=doc.details,
+                message="Historical diagnostic event",
+                details=safe_details(doc.details or {}),
             )
             for doc in docs
         ]
@@ -207,7 +202,7 @@ class DiagnosticService:
             )
         except Exception as exc:
             passed = False
-            detail = f"Probe check failed: {type(exc).__name__}: {exc}"
+            detail = f"Probe check failed: {type(exc).__name__}"
         checks.append(
             SelfTestCheckResult(
                 name="database_probe_roundtrip",
@@ -231,7 +226,7 @@ class DiagnosticService:
             detail = "In-memory Jinja2 rendering succeeded." if passed else "Rendered output mismatch."
         except Exception as exc:
             passed = False
-            detail = f"Jinja2 rendering failed: {type(exc).__name__}: {exc}"
+            detail = f"Jinja2 rendering failed: {type(exc).__name__}"
         checks.append(
             SelfTestCheckResult(
                 name="jinja2_in_memory_render",
@@ -255,7 +250,7 @@ class DiagnosticService:
             detail = "Decimal128 conversion round-trip preserved exact precision." if passed else "Precision mismatch."
         except Exception as exc:
             passed = False
-            detail = f"Decimal128 check failed: {type(exc).__name__}: {exc}"
+            detail = f"Decimal128 check failed: {type(exc).__name__}"
         checks.append(
             SelfTestCheckResult(
                 name="decimal128_precision_roundtrip",
@@ -268,16 +263,8 @@ class DiagnosticService:
         overall_passed = all(c.passed for c in checks)
         total_ms = round((time.perf_counter() - t_start) * 1000, 2)
 
-        await self.repo.write_log(
-            category="SELF_TEST",
-            severity="INFO" if overall_passed else "ERROR",
-            module="diagnostics",
-            message=f"System self-test {'PASSED' if overall_passed else 'FAILED'} in {total_ms}ms",
-            details={
-                "overall_passed": overall_passed,
-                "checks": [c.model_dump() for c in checks],
-            },
-        )
+        emit("diagnostics", "INFO" if overall_passed else "ERROR", __name__, "diagnostics.self_test",
+             outcome="completed" if overall_passed else "failed", duration_ms=total_ms)
 
         return DiagnosticSelfTestResponse(
             overall_passed=overall_passed,

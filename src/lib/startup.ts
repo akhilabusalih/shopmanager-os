@@ -1,3 +1,4 @@
+import { reportEvent } from "./telemetry";
 declare global {
   interface Window {
     ShopManagerBoot?: {show(message: string): void; hide(): void; fail(): void};
@@ -5,7 +6,10 @@ declare global {
 }
 
 export function recordStartupPhase(name: string, start: number) {
-  performance.measure(`shopmanager:${name}`, {start, end: performance.now()});
+  const end = performance.now();
+  performance.measure(`shopmanager:${name}`, {start, end});
+  const stage = name === "session-initialization" ? "bootstrap" : name === "dashboard-data" ? "dashboard" : "modules";
+  reportEvent("frontend.startup", {stage, duration_ms: end - start});
 }
 
 export function showStartup(message: string) {

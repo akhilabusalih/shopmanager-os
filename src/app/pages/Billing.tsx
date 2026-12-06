@@ -1,3 +1,4 @@
+import { reportEvent } from "../../lib/telemetry";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Calculator, FileText, Printer, Save, X, Search, UserPlus,
@@ -161,7 +162,7 @@ export function Billing() {
         if (draft.details) setDetails(d => ({ ...d, ...draft.details }));
         toast.info("Restored in-progress billing draft");
       } catch (e) {
-        console.warn("Failed to load draft:", e);
+        reportEvent("frontend.draft_failed");
       }
     }
   }, []);

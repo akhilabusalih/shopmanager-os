@@ -7,6 +7,7 @@ from decimal import Decimal
 import uuid
 from typing import Any, Dict, List
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.customers.models import CustomerDoc
 from backend.modules.invoices.models import InvoiceDoc, InvoiceItemDoc
 from backend.modules.migration.dto import MigrationPayload, MigrationReport
@@ -23,6 +24,7 @@ class MigrationService:
         self.repository = MigrationRepository(db)
         self.settings_repo = SettingsRepository(db)
 
+    @observe("business", "migration.import")
     async def run_migration(self, payload: MigrationPayload, force: bool = False) -> MigrationReport:
         is_empty = await self.repository.is_database_empty()
         if not is_empty and not force:

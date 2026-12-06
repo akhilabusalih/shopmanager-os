@@ -48,6 +48,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from backend.monitoring.instrumentation import observe
+from backend.monitoring.events import emit
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -122,24 +124,6 @@ class AuthService:
         self.repo = AuthRepository(db)
         self.recovery_repo = RecoveryRepository(db)
 
-    async def _record_auth_failure(
-        self, message: str, severity: str = "WARNING", details: dict[str, Any] | None = None
-    ) -> None:
-        """Best-effort diagnostic log for authentication failures (no secrets)."""
-        try:
-            from backend.modules.diagnostics.repository import DiagnosticRepository
-
-            diag_repo = DiagnosticRepository(self._db)
-            await diag_repo.write_log(
-                category="AUTH_FAILURE",
-                severity=severity,
-                module="auth",
-                message=message,
-                details=details,
-            )
-        except Exception:
-            pass
-
     # ------------------------------------------------------------------
     # Login
     # ------------------------------------------------------------------
@@ -154,26 +138,13 @@ class AuthService:
 
         # --- Generic failure path: user not found ---
         if not user or not user.is_active:
-            logger.warning("Login failed: username_lower=%r not found", username)
-            await self._record_auth_failure(
-                message="Login failed: invalid credentials",
-                details={"username_lower": username, "reason": "user_not_found"},
-            )
+            emit("security", "WARNING", __name__, "auth.credentials_failed", reason="invalid_credentials")
             raise InvalidCredentialsException()
 
         # --- Lockout check ---
         if user.lockout_until and user.lockout_until > datetime.now(timezone.utc):
             remaining = int((user.lockout_until - datetime.now(timezone.utc)).total_seconds() / 60) + 1
-            logger.warning(
-                "Login blocked: user_id=%s is locked out for ~%d more minute(s)",
-                user.id,
-                remaining,
-            )
-            await self._record_auth_failure(
-                message=f"Login blocked: account locked for user_id={user.id}",
-                severity="ERROR",
-                details={"user_id": user.id, "remaining_minutes": remaining},
-            )
+            emit("security", "WARNING", __name__, "auth.credentials_failed", reason="locked")
             raise AuthException(
                 user_message=(
                     f"Account temporarily locked due to too many failed attempts. "
@@ -199,31 +170,16 @@ class AuthService:
             lockout_until: datetime | None = None
             if new_attempts >= _MAX_FAILED_ATTEMPTS:
                 lockout_until = datetime.now(timezone.utc) + timedelta(minutes=_LOCKOUT_DURATION_MINUTES)
-                logger.warning(
-                    "Login failed: user_id=%s exceeded max attempts (%d). Locked until %s",
-                    user.id,
-                    _MAX_FAILED_ATTEMPTS,
-                    lockout_until.isoformat(),
-                )
-            else:
-                logger.warning(
-                    "Login failed: user_id=%s, attempt %d/%d",
-                    user.id,
-                    new_attempts,
-                    _MAX_FAILED_ATTEMPTS,
-                )
             await self.repo.record_failed_login(user.id, lockout_until)
-            await self._record_auth_failure(
-                message=f"Login failed for user_id={user.id} (attempt {new_attempts}/{_MAX_FAILED_ATTEMPTS})",
-                severity="ERROR" if lockout_until else "WARNING",
-                details={"user_id": user.id, "attempt": new_attempts, "locked_out": lockout_until is not None},
-            )
+            emit("security", "ERROR" if lockout_until else "WARNING", __name__, "auth.credentials_failed",
+                 reason="lockout_started" if lockout_until else "invalid_credentials", count=new_attempts)
             raise InvalidCredentialsException()
 
         # --- Success: reset counters, issue token ---
         await self.repo.record_login_success(user.id)
         return user
 
+    @observe("security", "auth.login")
     async def login(self, username: str, password: str) -> LoginResponse:
         user = await self._verify_credentials(username, password)
         access_token = self._create_access_token(user.id, user.username, user.token_version)
@@ -235,11 +191,13 @@ class AuthService:
             user=_user_to_response(user),
         )
 
+    @observe("security", "auth.lock")
     async def lock_session(self, current_user):
         from backend.modules.auth.session_repository import SessionRepository
         await SessionRepository(self._db).set_state(current_user.session_id, "locked", current_user.expires_at)
         return MessageResponse(message="Session locked.")
 
+    @observe("security", "auth.unlock")
     async def unlock_session(self, current_user, password: str):
         from backend.modules.auth.session_repository import SessionRepository
         from backend.shared.exceptions.app_exceptions import InvalidTokenException, TokenExpiredException
@@ -255,6 +213,7 @@ class AuthService:
         await SessionRepository(self._db).unlock(current_user.session_id)
         return SessionValidationResponse(valid=True, locked=False, user=_user_to_response(user))
 
+    @observe("security", "auth.logout")
     async def logout_session(self, current_user):
         from backend.modules.auth.session_repository import SessionRepository
         await SessionRepository(self._db).set_state(current_user.session_id, "revoked", current_user.expires_at)
@@ -297,6 +256,7 @@ class AuthService:
     # Initial Setup
     # ------------------------------------------------------------------
 
+    @observe("security", "auth.setup")
     async def setup_initial_user(self, username: str, password: str) -> SetupResponse:
         """
         Create the first operator account during initial setup.
@@ -355,6 +315,7 @@ class AuthService:
     # Change Password
     # ------------------------------------------------------------------
 
+    @observe("security", "auth.password_change")
     async def change_password(
         self,
         user_id: str,
@@ -414,6 +375,7 @@ class AuthService:
     # Account Recovery — Request Token
     # ------------------------------------------------------------------
 
+    @observe("security", "auth.recovery_request")
     async def request_recovery_token(
         self,
         username: str,
@@ -498,6 +460,7 @@ class AuthService:
     # Account Recovery — Reset Password
     # ------------------------------------------------------------------
 
+    @observe("security", "auth.recovery_reset")
     async def reset_password_with_token(
         self,
         raw_token: str,

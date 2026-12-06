@@ -36,6 +36,10 @@ export default defineConfig({
   
   server: {
     proxy: {
+      '/__shop_telemetry': {
+        target: process.env.SHOP_MONITOR_DEV_TARGET || 'http://127.0.0.1:8765',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,

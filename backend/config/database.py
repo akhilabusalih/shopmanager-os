@@ -26,6 +26,8 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
 
 from backend.config.settings import get_settings
+from backend.monitoring.events import emit
+from backend.monitoring.instrumentation import DatabaseCommands
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -63,6 +65,7 @@ def get_mongo_client() -> AsyncMongoClient:
             connectTimeoutMS=settings.DB_CONNECT_TIMEOUT_MS,
             serverSelectionTimeoutMS=settings.DB_CONNECT_TIMEOUT_MS,
             maxIdleTimeMS=30000,
+            event_listeners=[DatabaseCommands()],
         )
     return _mongo_client
 
@@ -84,6 +87,7 @@ async def close_database_connection() -> None:
     if _mongo_client is not None:
         await _mongo_client.close()
         _mongo_client = None
+        emit("database", "INFO", __name__, "mongo.pool_close")
         logger.info("MongoDB client connection pool closed cleanly.")
 
 
@@ -107,7 +111,7 @@ def _print_connection_failure_banner(db_url: str, exc: Exception) -> None:
 
  Target:
    • URI:  mongodb://{host}:{port}
-   • Error: {type(exc).__name__}: {exc}
+   • Error class: {type(exc).__name__}
 
  Troubleshooting & Remediation:
    1. Windows (Local Service):
@@ -128,8 +132,7 @@ def _print_connection_failure_banner(db_url: str, exc: Exception) -> None:
       - macOS: brew services start mongodb-community
 
    4. Verify backend/.env configuration:
-      MONGODB_URL={db_url}
-      MONGODB_DATABASE={settings.MONGODB_DATABASE}
+      Verify the configured host, port, database name and replica set.
 ================================================================================
 """
     sys.stderr.write(banner)
@@ -170,10 +173,8 @@ async def verify_database_connection() -> dict[str, Any]:
         build_info = await client.admin.command("buildInfo")
         version = build_info.get("version", "unknown")
 
-        logger.info(
-            f"Connected to MongoDB v{version} at {settings.MONGODB_URL} "
-            f"[database: '{settings.MONGODB_DATABASE}', ping: {ping_ms}ms]"
-        )
+        emit("database", "INFO", __name__, "mongo.connected",
+             version=version, replica=is_repl_set, duration_ms=ping_ms)
 
         return {
             "status": "connected",
@@ -183,11 +184,9 @@ async def verify_database_connection() -> dict[str, Any]:
             "is_replica_set": is_repl_set,
         }
 
-    except (ServerSelectionTimeoutError, ConnectionFailure, Exception) as exc:
+    except Exception as exc:
         _print_connection_failure_banner(settings.MONGODB_URL, exc)
-        raise DatabaseConnectionError(
-            f"Failed to connect to MongoDB at {settings.MONGODB_URL}: {exc}"
-        ) from exc
+        raise DatabaseConnectionError("Failed to connect to MongoDB") from None
 
 
 # =============================================================================

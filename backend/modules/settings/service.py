@@ -17,6 +17,7 @@ Dependencies:
 import logging
 from typing import Any
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.settings.dto import MessageResponse, SettingsResponse, UpdateSettingsRequest
 from backend.modules.settings.repository import SettingsRepository
 
@@ -118,6 +119,7 @@ class SettingsService:
         merged = self._merge_with_defaults(saved)
         return SettingsResponse(settings=merged)
 
+    @observe("application", "settings.change")
     async def update_settings(self, request: UpdateSettingsRequest) -> MessageResponse:
         """
         Save updated application settings to the database.

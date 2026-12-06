@@ -34,11 +34,10 @@ Notes:
     - New module routers are added here as phases are completed.
 """
 
-import logging
+import asyncio
 import os
-import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,10 +45,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.config.database import (
     DatabaseConnectionError,
     close_database_connection,
+    get_mongo_client,
     init_db_indexes,
     verify_database_connection,
 )
 from backend.config.settings import get_settings
+from backend.monitoring.events import emit, enabled, install_safe_logging
+from backend.monitoring.instrumentation import RequestMonitoring, backend_heartbeat, flush_metrics
 from backend.shared.middleware.error_handler import register_exception_handlers
 
 # ── Module routers (Phase 1) ──────────────────────────────────────────────────
@@ -68,14 +70,7 @@ from backend.modules.diagnostics.routes import router as diagnostics_router
 
 settings = get_settings()
 
-# Configure logging
-logging.basicConfig(
-    level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-
-logger = logging.getLogger(__name__)
+install_safe_logging()
 
 
 # =============================================================================
@@ -94,45 +89,56 @@ async def lifespan(app: FastAPI):
     Shutdown:
         - Gracefully close connection pools.
     """
-    logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} [{settings.ENVIRONMENT}]")
+    emit("application", "INFO", __name__, "backend.start", version=settings.APP_VERSION, pid=os.getpid())
     t0 = time.perf_counter()
+    heartbeat = None
+    stage = "mongodb"
+    stage_start = t0
 
     try:
         # Pre-flight database connectivity verification
         db_status = await verify_database_connection()
+        emit("database", "INFO", __name__, "database.probe", component="database", outcome="connected",
+             replica=db_status.get("is_replica_set", False), duration_ms=db_status.get("ping_ms"))
+        emit("application", "INFO", __name__, "backend.stage", stage=stage,
+             duration_ms=(time.perf_counter() - stage_start) * 1000)
+        stage, stage_start = "indexes", time.perf_counter()
         await init_db_indexes()
+        emit("application", "INFO", __name__, "backend.stage", stage=stage,
+             duration_ms=(time.perf_counter() - stage_start) * 1000)
+        stage, stage_start = "templates", time.perf_counter()
         from backend.modules.templates.service import InvoiceTemplateService
         template_service = InvoiceTemplateService()
         await template_service.seed_default_templates_if_missing()
 
-        startup_ms = round((time.perf_counter() - t0) * 1000, 2)
-        from backend.modules.diagnostics.service import DiagnosticService
-        diag = DiagnosticService()
-        await diag.record_event(
-            category="STARTUP",
-            severity="INFO",
-            module="main",
-            message=f"Backend started in {startup_ms}ms",
-            details={
-                "startup_ms": startup_ms,
-                "environment": settings.ENVIRONMENT,
-                "mongodb_url": settings.MONGODB_URL,
-                "is_replica_set": db_status.get("is_replica_set", False),
-                "ping_ms": db_status.get("ping_ms"),
-            },
-        )
-        logger.info(f"ShopManager OS backend is ready in {startup_ms}ms.")
+        emit("application", "INFO", __name__, "backend.stage", stage=stage,
+             duration_ms=(time.perf_counter() - stage_start) * 1000)
+        stage = "running"
+        emit("application", "INFO", __name__, "backend.ready", duration_ms=(time.perf_counter() - t0) * 1000,
+             version=settings.APP_VERSION, mode=settings.ENVIRONMENT, pid=os.getpid())
+        if enabled():
+            heartbeat = asyncio.create_task(backend_heartbeat(get_mongo_client()))
         yield
 
-    except DatabaseConnectionError:
+    except DatabaseConnectionError as problem:
+        emit("crash", "CRITICAL", __name__, "backend.failure", stage=stage, error=problem)
         # Actionable diagnostic banner already printed to stderr
         if "PYTEST_CURRENT_TEST" in os.environ or os.getenv("TESTING", "").lower() in ("1", "true"):
             raise
-        logger.error("Startup aborted due to database connectivity failure.")
         raise SystemExit(1)
+    except Exception as problem:
+        emit("crash", "CRITICAL", __name__, "backend.failure", stage=stage, error=problem)
+        raise
     finally:
-        logger.info("ShopManager OS backend is shutting down.")
-        await close_database_connection()
+        if heartbeat:
+            heartbeat.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat
+            flush_metrics()
+        try:
+            await close_database_connection()
+        finally:
+            emit("application", "INFO", __name__, "backend.stop", planned=stage == "running", stage=stage)
 
 
 # =============================================================================
@@ -165,7 +171,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+app.add_middleware(RequestMonitoring)
 
 # Global exception handlers — converts errors into safe HTTP responses.
 register_exception_handlers(app)

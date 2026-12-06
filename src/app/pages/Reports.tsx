@@ -6,6 +6,7 @@ import {
   FileSpreadsheet, CheckSquare, Square, Calendar, Eye,
 } from "lucide-react";
 import { toast } from "sonner";
+import { printReport } from "../../lib/telemetry";
 import { fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -277,7 +278,7 @@ function SalesReport({ invoices }: { invoices: any[] }) {
       <ExportBar
         label={`${filtered.length} records · ${selectedIds.size > 0 ? `${selectedIds.size} selected` : "all"}`}
         onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice No": inv.invoiceNo || inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0), "Grand Total": inv.grandTotal || inv.total || 0 })), "sales-report.csv")}
-        onPrint={() => { toast.info("Print triggered"); window.print(); }}
+        onPrint={() => { toast.info("Print triggered"); printReport(); }}
       />
     </div>
   );
@@ -348,7 +349,7 @@ function CustomerReport({ invoices, customers }: { invoices: any[]; customers: a
         <ExportBar
           label={`${rows.length} customers`}
           onCSV={() => downloadCSV(rows.map(c => ({ "Name": c.name, "Phone": c.phone, "GSTIN": c.gstin, "Invoices": c.invoiceCount, "Total Purchase": c.totalPurchase, "Last Purchase": fmtDate(c.lastDate) })), "customer-report.csv")}
-          onPrint={() => { toast.info("Print triggered"); window.print(); }}
+          onPrint={() => { toast.info("Print triggered"); printReport(); }}
         />
       </div>
 
@@ -467,7 +468,7 @@ function ProductReport({ invoices, products }: { invoices: any[]; products: any[
       <ExportBar
         label={`${rows.length} products`}
         onCSV={() => downloadCSV(rows.map(p => ({ "Product": p.name, "HSN": p.hsn, "Qty Sold": p.qtySold, "Revenue": p.revenue, "GST": p.gst, "Last Sold": fmtDate(p.lastDate) })), "product-report.csv")}
-        onPrint={() => { toast.info("Print triggered"); window.print(); }}
+        onPrint={() => { toast.info("Print triggered"); printReport(); }}
       />
     </div>
   );
@@ -563,7 +564,7 @@ function InvoiceReport({ invoices }: { invoices: any[] }) {
       <ExportBar
         label={`${totals.count} invoices · ${fmt(totals.revenue)} total`}
         onCSV={() => downloadCSV(filtered.map(inv => ({ "Invoice #": inv.invoiceNo || inv.id, "Date": fmtDate(inv.date || ""), "Customer": inv.customer?.name || "Walk-In", "Taxable": inv.totalTaxable || 0, "GST": (inv.totalCGST || 0) + (inv.totalSGST || 0) + (inv.igst || 0), "Total": inv.grandTotal || inv.total || 0, "Status": inv.status || "" })), "invoice-report.csv")}
-        onPrint={() => { toast.info("Print triggered"); window.print(); }}
+        onPrint={() => { toast.info("Print triggered"); printReport(); }}
       />
     </div>
   );
@@ -666,7 +667,7 @@ function GSTReport({ invoices }: { invoices: any[] }) {
       <ExportBar
         label="GST Report"
         onCSV={() => downloadCSV(byRate.map(r => ({ "GST Rate": `${r.rate}%`, "Taxable": r.taxable, "CGST": r.cgst, "SGST": r.sgst, "IGST": r.igst, "Total GST": r.cgst + r.sgst + r.igst, "Items": r.count })), "gst-report.csv")}
-        onPrint={() => { toast.info("Print triggered"); window.print(); }}
+        onPrint={() => { toast.info("Print triggered"); printReport(); }}
       />
     </div>
   );
@@ -782,7 +783,7 @@ export function Reports() {
           <button onClick={() => toast.info("PDF export — coming in production build")} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors">
             <Download className="w-3.5 h-3.5" /> Export
           </button>
-          <button onClick={() => { toast.info("Print triggered"); window.print(); }} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors">
+          <button onClick={() => { toast.info("Print triggered"); printReport(); }} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors">
             <Printer className="w-3.5 h-3.5" /> Print
           </button>
         </div>

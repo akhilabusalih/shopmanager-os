@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Dict
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.backup.repository import BackupRepository
 from backend.shared.exceptions.app_exceptions import BadRequestException
 
@@ -15,6 +16,7 @@ class BackupService:
         self.db = db
         self.repository = BackupRepository(db)
 
+    @observe("business", "backup.generate")
     async def create_backup(self) -> Dict[str, Any]:
         """Generates a complete JSON backup of the MongoDB database."""
         data = await self.repository.get_all_data()
@@ -29,6 +31,7 @@ class BackupService:
         backup_dict.update(data)
         return backup_dict
 
+    @observe("business", "backup.restore")
     async def restore_backup(self, backup_json_str: str) -> None:
         """Restores a database from a JSON backup."""
         try:

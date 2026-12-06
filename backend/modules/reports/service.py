@@ -8,6 +8,7 @@ import math
 from datetime import date
 from typing import Any
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.reports.dto import GSTReportItem
 from backend.modules.reports.repository import ReportsRepository
 from backend.shared.dto.pagination import PaginatedResponse
@@ -17,6 +18,7 @@ class ReportsService:
     def __init__(self, db: Any):
         self.repository = ReportsRepository(db)
 
+    @observe("performance", "report.gst")
     async def get_gst_report(
         self, start_date: date | None, end_date: date | None, page: int, per_page: int
     ) -> PaginatedResponse[GSTReportItem]:
@@ -36,6 +38,7 @@ class ReportsService:
             total_pages=total_pages,
         )
 
+    @observe("performance", "report.gst_export")
     async def export_gst_report(self, start_date: date | None, end_date: date | None) -> str:
         data = await self.repository.get_gst_report(start_date, end_date)
 

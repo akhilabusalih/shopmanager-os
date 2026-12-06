@@ -5,6 +5,7 @@ ShopManager OS — Invoice Template Service
 from typing import Any, Sequence
 from uuid import UUID
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.templates.default_templates import A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE
 from backend.modules.templates.models import InvoiceTemplate
 from backend.modules.templates.repository import InvoiceTemplateRepository
@@ -16,6 +17,7 @@ class InvoiceTemplateService:
         self.session_or_db = session_or_db
         self.repository = InvoiceTemplateRepository(session_or_db)
 
+    @observe("application", "template.seed")
     async def seed_default_templates_if_missing(self) -> None:
         """
         Ensures that there is at least one A4 and one Thermal template in the database.
@@ -50,6 +52,7 @@ class InvoiceTemplateService:
             raise NotFoundException("Template not found")
         return template
 
+    @observe("application", "template.select")
     async def get_default_template(self, template_type: str) -> InvoiceTemplate:
         template = await self.repository.get_default(template_type)
         if not template:

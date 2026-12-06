@@ -1,3 +1,4 @@
+import { operationId, reportEvent } from "../../lib/telemetry";
 import { useState, useEffect, useRef } from "react";
 import {
   Store, FileText, Printer, Users, Package, LayoutTemplate, Image,
@@ -379,15 +380,22 @@ export function Settings() {
   };
 
   const createBackup = async () => {
+    const operation = operationId();
     try {
       const token = localStorage.getItem("shopmanager_token");
-      const response = await fetch("/api/backup/export", { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      const headers = new Headers(token ? {Authorization: `Bearer ${token}`} : undefined);
+      if (operation) headers.set("X-Shop-Operation-ID", operation);
+      const response = await fetch("/api/backup/export", {headers});
       if (!response.ok) throw new Error("Backup export failed");
       const blob = await response.blob();
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
       a.download = `shopmanager-backup-${new Date().toISOString().split("T")[0]}.json`; a.click();
+      reportEvent("frontend.backup", {operation, request: response.headers.get("X-Request-ID") || undefined, outcome:"received"});
       toast.success("Backup created and downloaded");
-    } catch (error: any) { toast.error(error.message || "Unable to create backup"); }
+    } catch (error: any) {
+      reportEvent("frontend.request_failed", {operation, reason:"response"});
+      toast.error(error.message || "Unable to create backup");
+    }
   };
 
   const restoreBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {

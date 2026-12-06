@@ -49,6 +49,7 @@ from uuid import UUID
 from pymongo.errors import PyMongoError
 from pymongo import ReturnDocument
 
+from backend.monitoring.instrumentation import observe
 from backend.config.database import get_mongo_client
 from backend.config.settings import get_settings
 from backend.modules.invoices.dto import InvoiceCreate, InvoiceResponse
@@ -234,6 +235,7 @@ class InvoiceService:
     # Core billing (with transaction retry wrapper)
     # ------------------------------------------------------------------
 
+    @observe("business", "invoice.create")
     async def create_invoice(self, data: InvoiceCreate) -> InvoiceResponse:
         """
         Create a new invoice with ACID guarantees (replica set) or
@@ -476,6 +478,7 @@ class InvoiceService:
             search=search,
         )
 
+    @observe("business", "invoice.export")
     async def get_for_export(
         self,
         start_date: Optional[str] = None,
@@ -519,6 +522,7 @@ class InvoiceService:
     # Cancel invoice
     # ------------------------------------------------------------------
 
+    @observe("business", "invoice.cancel")
     async def cancel_invoice(self, invoice_id: str | UUID) -> InvoiceDoc:
         """
         Cancel an invoice:
@@ -621,6 +625,7 @@ class InvoiceService:
     # Delete invoice
     # ------------------------------------------------------------------
 
+    @observe("business", "invoice.delete")
     async def delete_invoice(self, invoice_id: str | UUID) -> None:
         """
         Hard-delete an invoice.

@@ -21,10 +21,21 @@
       @media (prefers-reduced-motion: reduce) { .startup-spinner { animation: none; } }
     </style>
     <script>
+      let entryFailureReported = false;
+      const recordEntryFailure = () => {
+        if (entryFailureReported) return;
+        entryFailureReported = true;
+        fetch('/__shop_telemetry', {
+          method: 'POST', credentials: 'omit', keepalive: true,
+          headers: {'Content-Type': 'application/json'},
+          body: '{"events":[{"name":"frontend.entry_failed","stage":"html"}]}'
+        }).catch(() => {});
+      };
       // Vite rewrites the module tag in production, so observe failures independently.
       window.addEventListener('error', event => {
         if (event.target instanceof HTMLScriptElement && event.target.type === 'module') {
           window.ShopManagerEntryFailed = true;
+          recordEntryFailure();
           window.ShopManagerBoot?.fail();
         }
       }, true);

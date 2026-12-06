@@ -232,8 +232,8 @@ async def test_self_test_is_non_destructive():
     assert db["invoices"]._docs == {"inv-real-1": {"_id": "inv-real-1", "total": 500}}
     assert db["products"]._docs == {"prod-real-1": {"_id": "prod-real-1", "stock": 10}}
 
-    # Self-test result logged to system_diagnostics_logs
-    assert len(db["system_diagnostics_logs"]._docs) == 1
+    # The active producer writes through the monitoring sink.
+    assert not db["system_diagnostics_logs"]._docs
 
 
 # =============================================================================
@@ -246,14 +246,15 @@ async def test_get_logs_filters_by_category_and_severity():
     db = FakeDiagDB()
     svc = DiagnosticService(db)
 
-    await svc.record_event("STARTUP", "INFO", "main", "Started")
-    await svc.record_event("AUTH_FAILURE", "WARNING", "auth", "Bad password", {"password": "secret"})
-    await svc.record_event("API_ERROR", "ERROR", "invoices", "Unhandled error")
+    await svc.repo.write_log("STARTUP", "INFO", "main", "Started")
+    await svc.repo.write_log("AUTH_FAILURE", "WARNING", "auth", "Bad password", {"password": "secret"})
+    await svc.repo.write_log("API_ERROR", "ERROR", "invoices", "Unhandled error")
 
     auth_logs = await svc.get_logs(category="AUTH_FAILURE")
     assert auth_logs.total == 1
     assert auth_logs.items[0].category == "AUTH_FAILURE"
-    assert auth_logs.items[0].details["password"] == "[REDACTED]"
+    assert auth_logs.items[0].details == {}
+    assert auth_logs.items[0].message == "Historical diagnostic event"
 
     err_logs = await svc.get_logs(severity="error")
     assert err_logs.total == 1
@@ -266,17 +267,18 @@ async def test_get_logs_filters_by_category_and_severity():
 
 
 @pytest.mark.asyncio
-async def test_auth_failure_writes_redacted_diagnostic_log():
+async def test_auth_failure_writes_redacted_diagnostic_log(monkeypatch):
     db = FakeDiagDB()
     auth = AuthService(db)
 
     await auth.setup_initial_user("admin", "CorrectPass123!")
 
+    emitted = []
+    monkeypatch.setattr("backend.modules.auth.service.emit", lambda *args, **kwargs: emitted.append((args, kwargs)))
     with pytest.raises(InvalidCredentialsException):
         await auth.login("admin", "WrongPass999!")
 
-    logs = list(db["system_diagnostics_logs"]._docs.values())
-    assert len(logs) == 1
-    assert logs[0]["category"] == "AUTH_FAILURE"
-    assert "WrongPass999!" not in str(logs[0])
-    assert "CorrectPass123!" not in str(logs[0])
+    assert not db["system_diagnostics_logs"]._docs
+    assert len(emitted) == 1
+    assert emitted[0][0][-1] == "auth.credentials_failed"
+    assert emitted[0][1] == {"reason": "invalid_credentials", "count": 1}

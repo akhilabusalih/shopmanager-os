@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.config.database import get_db
 from backend.modules.diagnostics.dto import (
@@ -20,12 +20,21 @@ from backend.modules.diagnostics.dto import (
     DiagnosticSelfTestResponse,
 )
 from backend.modules.diagnostics.service import DiagnosticService
+from backend.monitoring.events import emit
 from backend.shared.middleware.auth_guard import AuthenticatedUser, get_current_user
+
+async def require_legacy_admin(user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
+    if user.role not in ("administrator", "admin"):
+        emit("security", "WARNING", __name__, "diagnostics.legacy_denied")
+        raise HTTPException(403, "Administrator access is required")
+    emit("security", "INFO", __name__, "diagnostics.legacy_access")
+    return user
+
 
 router = APIRouter(
     prefix="/diagnostics",
     tags=["Diagnostics"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_legacy_admin)],
 )
 
 

@@ -5,6 +5,7 @@ ShopManager OS — Customer Service
 from typing import Sequence
 from uuid import UUID
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.customers.dto import CustomerCreate, CustomerUpdate
 from backend.modules.customers.models import Customer
 from backend.modules.customers.repository import CustomerRepository
@@ -26,6 +27,7 @@ class CustomerService:
         if values.get("phone") and len(values["phone"].strip()) < 10:
             raise BadRequestException("Phone must contain at least 10 characters")
 
+    @observe("business", "customer.create")
     async def create_customer(self, data: CustomerCreate) -> Customer:
         await self._validate_requirements(data.model_dump())
         customer = Customer(
@@ -50,6 +52,7 @@ class CustomerService:
             raise NotFoundException("Customer not found")
         return customer
 
+    @observe("business", "customer.update")
     async def update_customer(self, customer_id: UUID, data: CustomerUpdate) -> Customer:
         customer = await self.get_customer(customer_id)
         
@@ -62,10 +65,12 @@ class CustomerService:
             raise BadRequestException("Record changed; reload and retry")
         return await self.get_customer(customer_id)
 
+    @observe("business", "customer.delete")
     async def delete_customer(self, customer_id: UUID) -> None:
         customer = await self.get_customer(customer_id)
         await self.repository.delete(customer)
 
+    @observe("business", "customer.export")
     async def export_customers(self, q: str | None = None) -> str:
         import csv
         import io

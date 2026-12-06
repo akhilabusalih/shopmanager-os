@@ -6,6 +6,7 @@ from datetime import date, timedelta
 import asyncio
 from typing import Any, Tuple
 
+from backend.monitoring.instrumentation import observe
 from backend.modules.analytics.dto import (
     AnalyticsSummaryResponse,
     GSTSummaryResponse,
@@ -21,6 +22,7 @@ class AnalyticsService:
         self.repository = AnalyticsRepository(db)
         self.db = db
 
+    @observe("performance", "analytics.dashboard")
     async def get_dashboard(self):
         from backend.modules.analytics.dto import DashboardResponse
         from backend.modules.settings.service import SettingsService
@@ -49,11 +51,13 @@ class AnalyticsService:
             return date(2000, 1, 1), today
         return today.replace(day=1), today
 
+    @observe("performance", "analytics.summary")
     async def get_summary(self, period: str, customer_count: int | None = None) -> AnalyticsSummaryResponse:
         start_date, end_date = self._get_date_range(period)
         data = await self.repository.get_summary(start_date, end_date, customer_count)
         return AnalyticsSummaryResponse(**data)
 
+    @observe("performance", "analytics.trend")
     async def get_sales_trend(self, period: str) -> list[SalesTrendItem]:
         start_date, end_date = self._get_date_range(period)
         group_by = "month" if period == "year" else "day"
@@ -70,6 +74,7 @@ class AnalyticsService:
         data = await self.repository.get_top_customers(start_date, end_date, limit)
         return [TopCustomerItem(**item) for item in data]
 
+    @observe("performance", "analytics.gst")
     async def get_gst_summary(
         self, start_date: date | None = None, end_date: date | None = None
     ) -> GSTSummaryResponse:

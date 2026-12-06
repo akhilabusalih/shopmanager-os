@@ -1,3 +1,5 @@
+import { operationId, reportEvent } from "./telemetry.ts";
+
 export const API_BASE_URL = "/api";
 
 export class ApiError extends Error {
@@ -30,6 +32,10 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   try {
     return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal});
   } catch (error) {
+    const timedOut = controller?.signal.aborted && !options.signal?.aborted;
+    if (timedOut || !(error instanceof ApiError)) reportEvent("frontend.request_failed", {
+      reason: timedOut ? "timeout" : "response", duration_ms: performance.now() - started,
+    });
     if (controller?.signal.aborted && !options.signal?.aborted) {
       throw new ApiError(0, "The server is taking too long to respond. Please retry.", undefined, true);
     }
@@ -47,6 +53,8 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
   const token = localStorage.getItem("shopmanager_token");
 
   const headers = new Headers(options.headers || {});
+  const operation = operationId();
+  if (operation) headers.set("X-Shop-Operation-ID", operation);
 
   // Attach JWT if it exists
   if (token) {
@@ -72,6 +80,7 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
       body: body as RequestInit["body"],
     });
   } catch (networkErr) {
+    if (!options.signal?.aborted) reportEvent("frontend.request_failed", {reason:"network", operation});
     throw new ApiError(
       0,
       "Unable to reach the backend server. Please ensure the backend service is running.",
@@ -81,6 +90,8 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
   }
 
   if (!response.ok) {
+    reportEvent("frontend.request_failed", {reason:"response", status:response.status, operation,
+      request:response.headers.get("X-Request-ID") || undefined});
     // Vite dev proxy returns 502/503/504 when the backend target (127.0.0.1:8000) is unreachable
     const isProxyDown = response.status === 502 || response.status === 503 || response.status === 504;
 
@@ -138,14 +149,31 @@ export async function allInvoices() {
 }
 
 export async function printInvoice(id: string, output = "a4") {
-  const response = await fetch(`/api/invoices/${id}/html?template_type=${output}`, {
-    headers: { Authorization: `Bearer ${localStorage.getItem("shopmanager_token") || ""}` },
-  });
-  if (!response.ok) throw new Error("Unable to load saved invoice for printing");
+  const operation = operationId();
+  const headers = new Headers({Authorization: `Bearer ${localStorage.getItem("shopmanager_token") || ""}`});
+  if (operation) headers.set("X-Shop-Operation-ID", operation);
+  let response: Response;
+  try {
+    response = await fetch(`/api/invoices/${id}/html?template_type=${output}`, {headers});
+    if (!response.ok) throw new Error("Unable to load saved invoice for printing");
+  } catch (error) {
+    reportEvent("frontend.print_failed", {stage:"invoice", operation});
+    throw error;
+  }
+  const request = response.headers.get("X-Request-ID") || undefined;
   const frame = document.createElement("iframe");
   frame.style.cssText = "position:fixed;width:0;height:0;border:0";
   frame.srcdoc = await response.text();
-  frame.onload = () => { frame.contentWindow?.focus(); frame.contentWindow?.print(); };
+  frame.onload = () => {
+    try {
+      frame.contentWindow?.focus();
+      frame.contentWindow?.print();
+      reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
+    } catch (error) {
+      reportEvent("frontend.print_failed", {stage:"invoice", operation, request});
+      throw error;
+    }
+  };
   document.body.appendChild(frame);
   setTimeout(() => frame.remove(), 120000);
 }
