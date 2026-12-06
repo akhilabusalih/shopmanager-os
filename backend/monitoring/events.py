@@ -27,7 +27,7 @@ CATEGORIES = frozenset(("application", "backend", "database", "frontend", "hardw
                         "network", "performance", "business", "crash", "diagnostics"))
 IDENTIFIER = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,99}$")
 CORRELATION = re.compile(r"^[a-f0-9]{32}$")
-ROUTE = re.compile(r"^/[a-z_/{}/-]{0,100}$")
+ROUTE = re.compile(r"^/[a-z0-9_/{}/-]{0,100}$")
 WORDS = {"stage", "outcome", "reason", "method", "component", "version", "mode", "kind", "command",
          "collection", "format", "level", "target_module"}
 NUMBERS = {"duration_ms", "cpu_ms", "rss_bytes", "status", "count", "errors", "retry", "delay_ms",
@@ -113,6 +113,7 @@ class EventSink:
         self.open_files = {}
         self.last_write = None
         self.last_fallback = 0.0
+        self.emergency = None
         self.ready = False
         self.threshold = LEVELS.get(os.getenv("SHOP_LOG_LEVEL", "INFO").upper(), 20)
         self.debug = {}
@@ -138,7 +139,8 @@ class EventSink:
             target = self.priority if level in ("ERROR", "CRITICAL") else self.normal
             try:
                 target.put_nowait(event)
-                self.wake.set()
+                if level == "CRITICAL":
+                    self.wake.set()
             except queue.Full:
                 # Keep critical evidence even when the error queue is saturated.
                 if level == "CRITICAL":
@@ -150,7 +152,8 @@ class EventSink:
                                 self.counters["drop_error"] += 1
                                 self.wake.set()
                                 return
-                    self._fallback(event)
+                    self.emergency = event
+                    self.wake.set()
                 self.counters[f"drop_{level.lower()}"] += 1
 
     def _fallback(self, event):
@@ -247,6 +250,9 @@ class EventSink:
             while not self.halt.is_set() or not (self.normal.empty() and self.priority.empty()):
                 self.wake.wait(0.25)
                 self.wake.clear()
+                if self.emergency:
+                    event, self.emergency = self.emergency, None
+                    self._fallback(event)
                 for pending in (self.priority, self.normal):
                     for _ in range(128):
                         try:
@@ -292,7 +298,14 @@ class EventSink:
                 day = time.strftime("%Y%m%d", time.gmtime())
                 if entry and entry[2] != day:
                     self._seal(lane)
-                self._sweep(self.root / "logs" / self.role / lane)
+                folder = self.root / "logs" / self.role / lane
+                for pending in folder.glob("*.open"):
+                    if entry is None or pending != entry[0]:
+                        try:
+                            pending.replace(pending.with_suffix(".jsonl"))
+                        except OSError:
+                            continue
+                self._sweep(folder)
             if shutil.disk_usage(self.root).free > self.free_floor:
                 state = self.root / ("backend-state" if self.role == "backend" else "state")
                 atomic_json(state / f"{self.role}-writer.json", {**self.snapshot(), "at": time.time()})

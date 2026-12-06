@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Shop Manager OS Monitor</title>
+  <link rel="stylesheet" href="/monitor/assets/monitor.css">
+  <script type="module" src="/monitor/assets/monitor.js"></script>
+</head>
+<body>
+  <header class="top"><a class="brand" href="#overview">Shop Manager OS <span>Monitor</span></a><button id="sign-out" hidden>Sign out</button></header>
+  <main id="login" hidden>
+    <form id="login-form" class="sign-in">
+      <h1>Monitoring administrator</h1>
+      <label for="password">Monitoring password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+      <button type="submit" class="primary">Sign in</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <nav aria-label="Monitoring views">
+      <a href="#overview">Overview</a><a href="#logs">Logs</a><a href="#reliability">Reliability</a>
+      <a href="#performance">Performance</a><a href="#database">Database</a><a href="#startup">Startup</a>
+      <a href="#backup">Backup health</a><a href="#settings">Settings</a>
+    </nav>
+    <main>
+      <div class="view-heading"><h1 id="heading"></h1><button type="button" id="refresh">Refresh</button></div>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <section id="controls" aria-label="View controls"></section>
+      <div id="content"></div>
+    </main>
+  </div>
+</body>
+</html>

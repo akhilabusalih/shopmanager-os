@@ -28,13 +28,15 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   if (options.signal?.aborted) abort();
   options.signal?.addEventListener("abort", abort, {once: true});
   const timer = timeoutMs ? setTimeout(abort, timeoutMs) : null;
+  const operation = operationId();
   const started = performance.now();
   try {
-    return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal});
+    return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal}, operation);
   } catch (error) {
     const timedOut = controller?.signal.aborted && !options.signal?.aborted;
     if (timedOut || !(error instanceof ApiError)) reportEvent("frontend.request_failed", {
       reason: timedOut ? "timeout" : "response", duration_ms: performance.now() - started,
+      operation,
     });
     if (controller?.signal.aborted && !options.signal?.aborted) {
       throw new ApiError(0, "The server is taking too long to respond. Please retry.", undefined, true);
@@ -49,11 +51,10 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   }
 }
 
-async function performRequest(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any }) {
+async function performRequest(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any }, operation?: string) {
   const token = localStorage.getItem("shopmanager_token");
 
   const headers = new Headers(options.headers || {});
-  const operation = operationId();
   if (operation) headers.set("X-Shop-Operation-ID", operation);
 
   // Attach JWT if it exists

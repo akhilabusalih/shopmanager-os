@@ -47,7 +47,6 @@ Dependencies:
 from __future__ import annotations
 
 import hashlib
-import logging
 from backend.monitoring.instrumentation import observe
 from backend.monitoring.events import emit
 import secrets
@@ -80,7 +79,6 @@ from backend.shared.exceptions.app_exceptions import (
     NotFoundException,
 )
 
-logger = logging.getLogger(__name__)
 settings = get_settings()
 
 # Lockout policy
@@ -183,7 +181,6 @@ class AuthService:
     async def login(self, username: str, password: str) -> LoginResponse:
         user = await self._verify_credentials(username, password)
         access_token = self._create_access_token(user.id, user.username, user.token_version)
-        logger.info("Login successful: username=%r, user_id=%s", user.username, user.id)
 
         return LoginResponse(
             access_token=access_token,
@@ -241,13 +238,6 @@ class AuthService:
             return SessionValidationResponse(valid=False, user=None)
 
         if user.token_version != token_version:
-            logger.info(
-                "Session invalid: token_version mismatch for user_id=%s "
-                "(JWT tv=%d, DB tv=%d)",
-                user_id,
-                token_version,
-                user.token_version,
-            )
             return SessionValidationResponse(valid=False, user=None)
 
         return SessionValidationResponse(valid=True, user=_user_to_response(user))
@@ -270,7 +260,7 @@ class AuthService:
         @raises AuthException: If a user already exists (409).
         """
         if await self.repo.has_any_users():
-            logger.warning("Setup attempted but users already exist")
+            emit("security", "WARNING", __name__, "auth.setup_denied", reason="already_configured")
             raise AuthException(
                 user_message="Setup has already been completed.",
                 detail="POST /api/auth/setup called but users already exist.",
@@ -297,11 +287,6 @@ class AuthService:
         # Issue JWT (auto-login)
         access_token = self._create_access_token(user.id, user.username, user.token_version)
 
-        logger.info(
-            "Initial user created: username=%r, user_id=%s. Recovery key hash stored.",
-            username,
-            user.id,
-        )
         # NOTE: recovery_key (raw) is NOT logged — only shown to the user via the response.
 
         return SetupResponse(
@@ -352,7 +337,6 @@ class AuthService:
 
         await self.repo.update_password(user_id, new_hash)
         # update_password also increments token_version — all sessions invalidated.
-        logger.info("Password changed for user_id=%s. All sessions invalidated.", user_id)
 
         return MessageResponse(
             message="Password changed successfully. Please log in again with your new password."
@@ -399,12 +383,7 @@ class AuthService:
         # --- Rate limit check ---
         recent_count = await self.recovery_repo.record_attempt(username)
         if recent_count >= MAX_RECOVERY_ATTEMPTS:
-            logger.warning(
-                "Recovery rate-limit exceeded for username_lower=%r (%d requests in %d min)",
-                username,
-                recent_count,
-                RATE_LIMIT_WINDOW_MINUTES,
-            )
+            emit("security", "WARNING", __name__, "auth.recovery_limited", count=recent_count)
             raise AuthException(
                 user_message=(
                     f"Too many recovery attempts. "
@@ -423,15 +402,7 @@ class AuthService:
             key_matches = secrets.compare_digest(supplied_hash, user.recovery_key_hash)
 
         if not key_matches:
-            logger.warning(
-                "Recovery verification failed for username_lower=%r (user_found=%s)",
-                username,
-                user is not None,
-            )
-            await self._record_auth_failure(
-                message=f"Account recovery verification failed for username_lower={username!r}",
-                details={"username_lower": username, "user_found": user is not None},
-            )
+            emit("security", "WARNING", __name__, "auth.recovery_failed", reason="invalid_credentials")
             # Return generic message — do NOT reveal whether the username exists
             return MessageResponse(
                 message=(
@@ -442,11 +413,6 @@ class AuthService:
 
         # --- Issue reset token ---
         raw_token = await self.recovery_repo.create_reset_token(username_lower=username)
-        logger.info(
-            "Recovery token issued for user_id=%s, username=%r",
-            user.id,
-            user.username,
-        )
         # NOTE: raw_token is NOT logged.
 
         return MessageResponse(
@@ -509,10 +475,6 @@ class AuthService:
         await self.repo.update_password(user.id, new_hash)
         # update_password increments token_version → all existing sessions invalidated.
 
-        logger.info(
-            "Password reset via recovery token for user_id=%s. All sessions invalidated.",
-            user.id,
-        )
 
         return MessageResponse(
             message="Password reset successfully. Please log in with your new password."
