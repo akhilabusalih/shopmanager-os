@@ -16,10 +16,14 @@ from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from backend.config.database import get_db
+from backend.config.settings import get_settings
+from backend.modules.billing.repository import BillingRepository
 from backend.modules.invoices.controller import InvoiceController
 from backend.modules.invoices.dto import InvoiceCreate, InvoiceResponse
+from backend.modules.templates.custom import PRINT_HEADERS, TemplateKind
 from backend.shared.dto.pagination import PaginatedResponse
-from backend.shared.middleware.auth_guard import get_current_user
+from backend.shared.exceptions.app_exceptions import ConflictException
+from backend.shared.middleware.auth_guard import AuthenticatedUser, get_current_user
 
 router = APIRouter(
     prefix="/invoices",
@@ -37,8 +41,11 @@ router = APIRouter(
 async def create_invoice(
     data: InvoiceCreate,
     db: Annotated[Any, Depends(get_db)],
+    actor: AuthenticatedUser = Depends(get_current_user),
 ) -> InvoiceResponse:
-    return await InvoiceController.create_invoice(data, db)
+    if get_settings().billing_enabled or await BillingRepository(db).get_active():
+        raise ConflictException("Use the current Billing screen to quote and save this sale.")
+    return await InvoiceController.create_invoice(data.model_copy(update={"signatory_name": actor.username}), db)
 
 
 @router.get(
@@ -97,7 +104,7 @@ async def get_all_invoices(
 async def get_invoice_html(
     invoice_id: UUID,
     db: Annotated[Any, Depends(get_db)],
-    template_type: str = Query("a4", description="a4 or thermal"),
+    template_type: TemplateKind = Query("a4", description="a4 or thermal"),
 ) -> HTMLResponse:
     from backend.modules.invoices.service import InvoiceService
     from backend.modules.settings.service import SettingsService
@@ -114,7 +121,7 @@ async def get_invoice_html(
     template = await template_service.get_default_template(template_type)
 
     html_content = TemplateRenderingService.render_html(template, invoice, settings)
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(content=html_content, headers=PRINT_HEADERS)
 
 
 @router.get(

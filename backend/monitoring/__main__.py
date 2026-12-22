@@ -18,6 +18,7 @@ from .runtime import file_state
 
 FILE_OPTIONS = ("SHOP_MONITOR_MONGO_URI", "SHOP_MONITOR_MONGO_DATABASE", "SHOP_MONITOR_ADVANCED",
                 "SHOP_MONITOR_ORIGINS", "SHOP_MONITOR_PRINTER", "SHOP_MONITOR_TIMEZONE", "SHOP_LOG_LEVEL")
+MODULE = "backend.monitoring.__main__"
 
 
 async def serve(root, supervised):
@@ -49,7 +50,7 @@ async def serve(root, supervised):
         if owner_stop:
             with suppress(OSError):
                 atomic_json(owner_state, {"owner": owner, "pid": os.getpid()})
-        emit("application", "INFO", __name__, "monitor.start", role="monitor", pid=os.getpid())
+        emit("application", "INFO", MODULE, "monitor.start", role="monitor", pid=os.getpid())
         await server.serve()
     finally:
         if task:
@@ -57,8 +58,8 @@ async def serve(root, supervised):
             with suppress(asyncio.CancelledError):
                 await task
         if not server.started:
-            emit("diagnostics", "ERROR", __name__, "monitor.start_failed", role="monitor", outcome="failed")
-        emit("application", "INFO", __name__, "monitor.stop", role="monitor", planned=server.started)
+            emit("diagnostics", "ERROR", MODULE, "monitor.start_failed", role="monitor", outcome="failed")
+        emit("application", "INFO", MODULE, "monitor.stop", role="monitor", planned=server.started)
         await asyncio.to_thread(sink("monitor").close, 5)
         if owner_stop:
             with suppress(OSError):
@@ -90,7 +91,11 @@ def main():
 
         Supervisor(root).run()
     elif args.action == "provision":
-        provision(root)
+        try:
+            provision(root)
+        except ValueError as problem:
+            print(problem, file=sys.stderr)
+            return 1
     elif args.action == "status":
         print(file_state(root / "state" / "supervisor.json"))
     elif args.action == "stop-local":

@@ -1,6 +1,7 @@
 import type { InvoiceItem, Customer, InvoiceDetails, PaymentMethod } from "./billingTypes";
 import { computeItemTotals, computeInvoiceTotals } from "./billingTypes";
 import { fmt, numberToWords, getShopInfo } from "./billingUtils";
+import type { quoteTotals } from "./authoritativeQuote";
 
 interface InvoicePreviewThermalProps {
   details: InvoiceDetails;
@@ -10,6 +11,7 @@ interface InvoicePreviewThermalProps {
   isWalkin: boolean;
   items: InvoiceItem[];
   paymentMethod: PaymentMethod;
+  quotedTotals?: ReturnType<typeof quoteTotals>;
 }
 
 const PAYMENT_LABELS: Record<PaymentMethod, string> = {
@@ -39,10 +41,10 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
 }
 
 export function InvoicePreviewThermal({
-  details, customer, walkinName, walkinPhone, isWalkin, items, paymentMethod,
+  details, customer, walkinName, walkinPhone, isWalkin, items, paymentMethod, quotedTotals,
 }: InvoicePreviewThermalProps) {
   const shop = getShopInfo();
-  const totals = computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
+  const totals = quotedTotals ?? computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
 
   const custName = isWalkin ? (walkinName || "Walk-in Customer") : (customer?.name || "—");
   const custPhone = isWalkin ? walkinPhone : customer?.phone;
@@ -110,14 +112,14 @@ export function InvoicePreviewThermal({
           <div style={{ color: "#aaa", fontSize: "10px" }}>No items</div>
         ) : (
           items.map(item => {
-            const t = computeItemTotals(item);
+            const t = item.amounts ?? computeItemTotals(item);
             return (
               <div key={item.id} style={{ marginBottom: "4px" }}>
                 <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {item.description || "—"}
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", color: "#444" }}>
-                  <span>{fmt(item.rate)} × {item.qty}</span>
+                  <span>{item.quoted ? `₹${item.quoted.rate.amount}${item.quoted.rate.basis === "inclusive" ? " incl. GST" : ""}` : fmt(item.rate)} × {item.qty}</span>
                   <span style={{ fontFamily: "monospace" }}>
                     {" ".repeat(4)}
                     <span style={{ display: "inline-block", width: "32px", textAlign: "center" }}>{item.qty}</span>
@@ -135,6 +137,7 @@ export function InvoicePreviewThermal({
       {/* Totals */}
       <div style={{ marginBottom: "6px" }}>
         <Row label="Taxable Amount" value={fmt(totals.totalTaxable)} />
+        {!!quotedTotals?.discount && <Row label="Pre-tax discount included" value={fmt(quotedTotals.discount)} />}
         <Row label="CGST" value={fmt(totals.totalCGST)} />
         <Row label="SGST" value={fmt(totals.totalSGST)} />
         <Row label="IGST" value={fmt(totals.totalIGST)} />
@@ -150,9 +153,9 @@ export function InvoicePreviewThermal({
       <Dashes char="=" />
 
       {/* Amount in words */}
-      {totals.grandTotal > 0 && (
+      {(quotedTotals?.amountInWords || totals.grandTotal > 0) && (
         <div style={{ fontSize: "10px", color: "#444", marginBottom: "8px", lineHeight: 1.4 }}>
-          {numberToWords(totals.grandTotal)}
+          {quotedTotals?.amountInWords ?? numberToWords(totals.grandTotal)}
         </div>
       )}
 

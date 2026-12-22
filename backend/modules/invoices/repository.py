@@ -27,9 +27,11 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from bson import BSON
 from pymongo.asynchronous.database import AsyncDatabase
 
 from backend.modules.invoices.models import InvoiceDoc
+from backend.shared.exceptions.app_exceptions import AppException
 
 logger = logging.getLogger(__name__)
 
@@ -58,11 +60,13 @@ class InvoiceRepository:
         @returns InvoiceDoc: The inserted document.
         """
         doc = invoice.to_mongo()
+        if invoice.calculation is not None and len(BSON.encode(doc)) > 2 * 1024 * 1024:
+            raise AppException("This invoice exceeds the supported storage size.", status_code=413)
         kwargs: dict[str, Any] = {}
         if session is not None:
             kwargs["session"] = session
         await self._col.insert_one(doc, **kwargs)
-        logger.info("Invoice inserted: invoice_no=%s, id=%s", invoice.invoice_no, invoice.id)
+        logger.info("Invoice document inserted")
         return invoice
 
     async def cancel_invoice(

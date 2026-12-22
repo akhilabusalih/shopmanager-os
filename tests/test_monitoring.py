@@ -7,10 +7,12 @@ import socket
 import subprocess
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+import jwt
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
@@ -47,6 +49,81 @@ def credential(root, generation="one"):
                 {"salt": salt, "hash": password_digest(PASSWORD, salt), "generation": generation})
 
 
+def test_monitor_accepts_shop_credentials_with_an_independent_session(monitoring, monkeypatch):
+    username, user_id = "fixture-operator", "fixture-operator-id"
+    token = jwt.encode({"sub": user_id, "exp": int(time.time() + 600)}, "isolated-test-signing-key-32-bytes")
+    state = {"available": True, "locked": False, "revoked": False}
+
+    class Shop(BaseHTTPRequestHandler):
+        def respond(self, status, data):
+            payload = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            assert self.path == "/api/auth/login"
+            credentials = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if not state["available"]:
+                self.respond(503, {})
+            elif state["locked"]:
+                self.respond(429, {})
+            elif credentials != {"username": username, "password": PASSWORD}:
+                self.respond(401, {})
+            else:
+                self.respond(200, {"user": {"id": user_id, "username": username}, "access_token": token})
+
+        def do_GET(self):
+            if self.path == "/api/health":
+                self.respond(200, {"status": "ok"})
+                return
+            assert self.path == "/api/auth/validate-session"
+            assert self.headers["Authorization"] == f"Bearer {token}"
+            if not state["available"]:
+                self.respond(503, {})
+            elif state["revoked"]:
+                self.respond(401, {})
+            else:
+                self.respond(200, {"valid": True, "locked": False})
+
+    headers = {"Origin": ORIGIN}
+    login_payload = {"username": username, "password": PASSWORD}
+    with ThreadingHTTPServer(("127.0.0.1", 0), Shop) as server:
+        monkeypatch.setenv("SHOP_MONITOR_BACKEND_PORT", str(server.server_port))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            app = make_app(monitoring)
+            with TestClient(app, base_url=ORIGIN) as client:
+                assert client.get(API + "/login/options").json() == {"offline_password": False}
+                assert client.get(API + "/session", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+                assert client.post(API + "/login", json=login_payload).status_code == 403
+                wrong = client.post(API + "/login", json={**login_payload, "password": "wrong"}, headers=headers)
+                assert wrong.status_code == 401
+                state["locked"] = True
+                assert client.post(API + "/login", json=login_payload, headers=headers).status_code == 429
+                state["locked"] = False
+                login = client.post(API + "/login", json=login_payload, headers=headers)
+                assert login.status_code == 200
+                assert token not in login.text and token not in login.headers["set-cookie"]
+                assert "Path=/monitor/" in login.headers["set-cookie"]
+                assert client.get(API + "/session").json() == login.json()
+                state["available"] = False
+                monitor_session = app.state.auth.sessions[client.cookies.get("shopmonitor_session")]
+                monitor_session["check_after"] = 0
+                assert client.get(API + "/overview").status_code == 200
+                assert client.post(API + "/login", json=login_payload, headers=headers).status_code == 503
+                state.update(available=True, revoked=True)
+                monitor_session["check_after"] = 0
+                assert client.get(API + "/session").status_code == 401
+                assert not (monitoring / "state" / "administrator.json").exists()
+        finally:
+            server.shutdown()
+            worker.join(2)
+
+
 def test_offline_dashboard_auth_csrf_telemetry_and_masking(monitoring, monkeypatch):
     credential(monitoring)
     monkeypatch.setenv("SHOP_MONITOR_MONGO_URI", "mongodb://127.0.0.1:29997")
@@ -63,6 +140,7 @@ def test_offline_dashboard_auth_csrf_telemetry_and_masking(monitoring, monkeypat
         cookie = login.headers["set-cookie"]
         assert all(flag in cookie for flag in ("HttpOnly", "Path=/monitor/", "SameSite=strict"))
         assert client.get(API + "/overview").status_code == 200
+        assert client.get(API + "/billing-health?hours=6").json()["freshness"] == "unavailable"
         assert client.get(API + "/database").json()["state"] == "unavailable"
         assert client.get(API + "/database/customers").status_code == 403
         assert client.post(API + "/export", headers={"Origin": ORIGIN}, json={"format": "report"}).status_code == 403
@@ -221,7 +299,14 @@ def test_uncorrelated_error_bursts_preserve_first_and_last_evidence(monitoring, 
 
 @pytest.mark.asyncio
 async def test_inspector_scope_and_presentation(monkeypatch):
+    monkeypatch.delenv("SHOP_MONITOR_MONGO_URI", raising=False)
+    monkeypatch.delenv("SHOP_MONITOR_MONGO_DATABASE", raising=False)
     inspector = Inspector()
+    assert (await inspector.basic())["state"] == "unconfigured"
+    inspector.uri = "mongodb:///"
+    assert (await inspector.basic())["state"] == "incomplete"
+    inspector.name = "isolated"
+    assert (await inspector.basic())["state"] == "invalid_configuration"
     with pytest.raises(PermissionError):
         await inspector.browse("customers", None, 5)
     masked = inspector._preview("customers", {"_id":"id", "name":"Test Case", "state":"Delhi",
@@ -298,6 +383,44 @@ def test_retained_archive_is_authenticated_paginated_and_independent_of_index(mo
         assert len(second["items"]) == 1 and second["next"] is None
         assert client.get(url, params={"offset": 1}).status_code == 400
         assert client.get(API + "/archives/unlisted-file").status_code == 404
+
+
+def test_latest_observation_uses_event_time_when_an_old_file_is_replayed(monitoring):
+    store = Store(monitoring, free_floor=0)
+    event = {"schema": 1, "at": time.time(), "level": "INFO", "category": "application",
+             "module": "backend.main", "event": "backend.ready", "producer": "backend",
+             "request": None, "operation": None, "details": {}}
+    recent, old = "a" * 32, "b" * 32
+    try:
+        with store.db:
+            store._insert("current", 1, {**event, "id": recent})
+            store._insert("retained", 1, {**event, "id": old, "at": event["at"] - 3600})
+        assert store.query(kind="backend.ready", limit=1)[0]["id"] == old
+        assert store.query(kind="backend.ready", limit=1, newest_at=True)[0]["id"] == recent
+    finally:
+        store.close()
+
+
+def test_billing_health_retains_stale_pending_counts_and_trace_evidence(monitoring):
+    store = Store(monitoring, free_floor=0)
+    operation = secrets.token_hex(16)
+    observed = time.time() - 300
+    fixture = {"schema": 1, "id": secrets.token_hex(16), "at": observed, "producer": "backend", "level": "INFO",
+               "category": "business", "module": "backend.modules.billing.commit", "operation": operation, "request": None}
+    try:
+        with store.db:
+            store._insert("billing-fixture", 1, {**fixture, "event": "billing.checkout_health",
+                                                "details": {"count": 3, "rows": 1, "oldest_seconds": 132}})
+            store._insert("billing-fixture", 2, {**fixture, "id": secrets.token_hex(16), "event": "billing.transaction_retry",
+                                                "details": {"stage": "commit"}})
+        health = store.billing_health(observed - 600, time.time())
+        assert health["freshness"] == "stale"
+        assert health["snapshot"]["details"]["count"] == 3
+        assert health["snapshot"]["details"]["oldest_seconds"] == 132
+        assert health["counts"] == [{"kind": "billing.transaction_retry", "stage": "commit", "count": 1}]
+        assert health["items"][0]["operation"] == operation
+    finally:
+        store.close()
 
 
 def test_launcher_preserves_startup_failure_when_mongo_is_unavailable(monitoring):
@@ -432,6 +555,15 @@ async def test_inspector_with_real_mongodb_authorization(tmp_path):
         assert not any(raw in str(customers) + str(invoices) for raw in (
             "123456789", "example.test", "MASK_ME", "secret_sentinel"))
         assert (await inspector.basic())["state"] == "connected"
+        assert (await inspector.basic(refresh=True))["readable"] == ["customers", "inventory_logs", "invoices", "products"]
+        privileged = Inspector()
+        privileged.uri = f"mongodb://testRoot:{password}@127.0.0.1:{chosen}/admin"
+        privileged.name = name
+        try:
+            assert (await privileged.basic())["state"] == "unauthorized"
+            assert not (await privileged.basic())["advanced"]
+        finally:
+            await privileged.close()
         assert (await inspector.browse("customers", customers["next"], 1))["items"] == []
         with pytest.raises(OperationFailure) as denied:
             await inspector.client[name].customers.insert_one({"_id":"isolated_write_check"})

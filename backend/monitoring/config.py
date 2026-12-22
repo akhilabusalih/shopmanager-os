@@ -46,6 +46,13 @@ def port() -> int:
     return value
 
 
+def backend_port() -> int:
+    try:
+        return number(int(os.getenv("SHOP_MONITOR_BACKEND_PORT", "8000")), 8000, 1024, 65535)
+    except ValueError:
+        return 8000
+
+
 def atomic_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")

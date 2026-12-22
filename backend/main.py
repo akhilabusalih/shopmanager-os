@@ -46,6 +46,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.config.database import (
     DatabaseConnectionError,
     close_database_connection,
+    get_database,
     get_mongo_client,
     init_db_indexes,
     verify_database_connection,
@@ -118,7 +119,12 @@ async def lifespan(app: FastAPI):
         emit("application", "INFO", __name__, "backend.ready", duration_ms=(time.perf_counter() - t0) * 1000,
              version=settings.APP_VERSION, mode=settings.ENVIRONMENT, pid=os.getpid())
         if enabled():
-            heartbeat = asyncio.create_task(backend_heartbeat(partial(probe, get_mongo_client())))
+            billing_health = None
+            if settings.billing_enabled:
+                from backend.modules.billing.commit import record_checkout_health
+
+                billing_health = partial(record_checkout_health, get_database())
+            heartbeat = asyncio.create_task(backend_heartbeat(partial(probe, get_mongo_client()), billing_health=billing_health))
         yield
 
     except DatabaseConnectionError as problem:
@@ -208,6 +214,11 @@ app.include_router(diagnostics_router, prefix="/api/settings", tags=["Diagnostic
 app.include_router(customers_router, prefix="/api", tags=["Customers"])
 app.include_router(products_router, prefix="/api", tags=["Products"])
 app.include_router(invoices_router, prefix="/api", tags=["Invoices"])
+from backend.modules.billing.routes import router as billing_router, status_router as billing_status_router
+
+app.include_router(billing_status_router, prefix="/api")
+if settings.billing_enabled:
+    app.include_router(billing_router, prefix="/api")
 app.include_router(templates_router, prefix="/api", tags=["Templates"])
 app.include_router(analytics_router, prefix="/api", tags=["Analytics"])
 app.include_router(reports_router, prefix="/api", tags=["Reports"])

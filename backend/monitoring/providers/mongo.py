@@ -7,7 +7,7 @@ import secrets
 import time
 
 from pymongo import AsyncMongoClient, monitoring
-from pymongo.errors import OperationFailure, PyMongoError
+from pymongo.errors import ConfigurationError, OperationFailure, PyMongoError
 
 from ..events import OPERATION_ID, REQUEST_ID, debug_enabled, emit, enabled
 from ..instrumentation import record_measure
@@ -89,6 +89,8 @@ class Inspector:
         self.active = 0
         self.cache = None
         self.permission_checked = 0
+        self.readable = set()
+        self.statistics = set()
         self.secret = os.urandom(32)
         self.cursors = {}
 
@@ -112,32 +114,48 @@ class Inspector:
         if self.client:
             await self.client.close()
 
-    async def basic(self):
+    async def basic(self, *, refresh=False):
+        summary = {"provider": "MongoDB", "configuration": self.configuration,
+                   "preview_requested": self.advanced, "advanced": False}
         if self.configuration != "configured":
-            return {"state": self.configuration, "advanced": False, "provider": "MongoDB"}
-        if self.cache and time.monotonic() - self.cache[0] < 15:
+            return {**summary, "state": self.configuration}
+        if self.cache and time.monotonic() - self.cache[0] < (2 if refresh else 15):
             return self.cache[1]
         if self.active >= 2:
-            return {"state": "busy", "advanced": False}
+            return {**summary, "state": "busy"}
         self.active += 1
-        result = {"state": "unavailable", "name": self.name, "advanced": self.preview_enabled, "provider": "MongoDB"}
+        result = {**summary, "state": "unavailable", "name": self.name, "checked_at": time.time()}
         try:
             client = self._get_client()
             started = time.perf_counter()
-            async with asyncio.timeout(0.55):
+            async with asyncio.timeout(0.8):
                 hello = await client.admin.command("hello")
-                result.update(state="connected", replica=bool(hello.get("setName")),
+                result.update(replica=bool(hello.get("setName")),
                               ping_ms=round((time.perf_counter() - started) * 1000, 2))
+                if refresh:
+                    self.permission_checked = 0
+                await self._verify_read_role(client)
+                result.update(state="connected", advanced=self.preview_enabled, readable=sorted(self.readable))
                 result["collections"] = []
-                for name in PROJECTIONS:
-                    info = {"name": name}
+                for name in sorted(self.statistics):
+                    info = {"name": name, "statistics": "unavailable"}
                     try:
                         stats = await client[self.name].command("collStats", name, maxTimeMS=100)
-                        info.update(estimated_count=stats.get("count"), storage_bytes=stats.get("storageSize"))
+                        info.update(estimated_count=stats.get("count"), storage_bytes=stats.get("storageSize"),
+                                    statistics="available")
                     except PyMongoError:
                         info["statistics"] = "unavailable"
                     result["collections"].append(info)
-        except (PyMongoError, TimeoutError, ValueError):
+        except PermissionError:
+            result["state"] = "unauthorized"
+        except OperationFailure as problem:
+            if problem.code in (13, 18):
+                result["state"] = "unauthorized"
+            elif problem.code in (59, 115):
+                result["state"] = "unsupported"
+        except (ConfigurationError, ValueError):
+            result["state"] = "invalid_configuration"
+        except (PyMongoError, TimeoutError):
             pass
         finally:
             self.active -= 1
@@ -150,17 +168,19 @@ class Inspector:
         info = (await client.admin.command("connectionStatus", showPrivileges=True))["authInfo"]
         if not info.get("authenticatedUsers"):
             raise PermissionError("Inspector requires a MongoDB read role")
-        finds = set()
+        finds, stats = set(), set()
         for privilege in info.get("authenticatedUserPrivileges", ()):
             resource = privilege["resource"]
             actions = set(privilege["actions"])
             if actions - _READ_ACTIONS or resource.get("db") != self.name or "anyResource" in resource:
                 raise PermissionError("Inspector role contains unapproved grants")
+            name = resource.get("collection")
+            if name not in PROJECTIONS:
+                raise PermissionError("Inspector role is broader than the approved collections")
             if "find" in actions:
-                name = resource.get("collection")
-                if name not in PROJECTIONS:
-                    raise PermissionError("Inspector role is broader than the approved collections")
                 finds.add(name)
+            if "collStats" in actions:
+                stats.add(name)
         if not finds:
             raise PermissionError("Inspector has no approved read grants")
         try:
@@ -170,6 +190,7 @@ class Inspector:
                 raise
         else:
             raise PermissionError("MongoDB is not enforcing the inspector role")
+        self.readable, self.statistics = finds, stats
         self.permission_checked = time.monotonic()
 
     def _mask(self, reference):
@@ -210,6 +231,8 @@ class Inspector:
             async with asyncio.timeout(0.55):
                 client = self._get_client()
                 await self._verify_read_role(client)
+                if name not in self.readable:
+                    raise PermissionError("The inspector cannot read this collection")
                 projection = {field: 1 for field in PROJECTIONS[name]}
                 if name == "invoices":
                     array = {"$cond": [{"$isArray": "$items"}, "$items", []]}

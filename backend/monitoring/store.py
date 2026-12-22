@@ -418,7 +418,7 @@ class Store:
         self.recovering = False
 
     def query(self, *, limit=100, before=None, after=None, category=None, level=None, kind=None,
-              module=None, start=None, end=None, text=None, trace=None, boot=None):
+              module=None, start=None, end=None, text=None, trace=None, boot=None, newest_at=False):
         parts, values = [], []
         for key, operator, value in (("seq", "<", before), ("seq", ">", after), ("category", "=", category),
                                      ("level", "=", level), ("kind", "=", kind), ("module", "=", module),
@@ -434,12 +434,12 @@ class Store:
             parts.append("instr(lower(raw), lower(?))>0")
             values.append(text)
         where = "WHERE " + " AND ".join(parts) if parts else ""
-        order = "ASC" if after is not None else "DESC"
+        order = "at DESC, seq DESC" if newest_at else ("seq ASC" if after is not None else "seq DESC")
         with self.lock:
             deadline = time.monotonic() + 0.18
             self.db.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
             try:
-                rows = self.db.execute(f"SELECT seq,raw FROM events {where} ORDER BY seq {order} LIMIT ?",
+                rows = self.db.execute(f"SELECT seq,raw FROM events {where} ORDER BY {order} LIMIT ?",
                                        (*values, limit)).fetchall()
             finally:
                 self.db.set_progress_handler(None, 0)
@@ -521,3 +521,26 @@ class Store:
         with self.lock:
             rows = self.db.execute("SELECT * FROM metrics ORDER BY at DESC LIMIT 300").fetchall()
         return [dict(row) for row in rows]
+
+    def billing_health(self, start, end):
+        names = ("billing.transaction_retry", "billing.transaction", "billing.sale_uncertain", "billing.sale_replay",
+                 "billing.sale_queue_wait", "billing.sale_queue_timeout",
+                 "billing.sale_committed", "billing.sale_rejected", "billing.sale_invariant", "billing.checkout_resume", "billing.checkout_abandon",
+                 "billing.pricing_approve", "billing.pricing_activate", "billing.policy_denied", "billing.snapshot_render_failed",
+                 "billing.snapshot_rendered", "backup.restore", "migration.import", "frontend.print_failed")
+        params = (start, end, *names)
+        name_parameters = ",".join("?" for _ in names)
+        with self.lock:
+            metrics = self.db.execute("""SELECT * FROM metrics WHERE at >= ? AND at <= ? AND label IN
+                ('/api/v2/invoice-quotes', '/api/v2/invoices', 'billing.quote_prepare')
+                ORDER BY at DESC LIMIT 180""", (int(start // 60) * 60, end)).fetchall()
+            evidence = self.db.execute(f"""SELECT raw FROM events WHERE at BETWEEN ? AND ? AND kind IN ({name_parameters})
+                ORDER BY at DESC LIMIT 80""", params).fetchall()
+            counts = self.db.execute(f"""SELECT kind, json_extract(raw, '$.details.stage') AS stage, COUNT(*) AS count
+               FROM events WHERE at BETWEEN ? AND ? AND kind IN ({name_parameters}) GROUP BY kind, stage""", params).fetchall()
+            snapshot = self.db.execute("""SELECT raw FROM events WHERE kind = 'billing.checkout_health'
+                ORDER BY at DESC, seq DESC LIMIT 1""").fetchone()
+        latest = json.loads(snapshot["raw"]) if snapshot else None
+        return {"metrics": [dict(row) for row in metrics], "items": [json.loads(row["raw"]) for row in evidence],
+                "counts": [dict(row) for row in counts], "snapshot": latest,
+                "freshness": "unavailable" if latest is None else "fresh" if time.time() - latest["at"] <= 150 else "stale"}

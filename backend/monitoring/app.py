@@ -17,9 +17,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from .access import Access, COOKIE
+from .access import Access, COOKIE, SESSION_SECONDS, ShopSignInLocked, ShopSignInUnavailable
 from .archives import SEGMENT_LIMIT, archives, read_archive
-from .config import DEFAULT_LIMITS, atomic_json, home, port, settings
+from .config import DEFAULT_LIMITS, atomic_json, home, number, port, settings
 from .events import correlation, emit, identifier
 from .providers import InspectionUnavailable
 from .runtime import Monitor
@@ -39,7 +39,7 @@ BROWSER_EVENTS = {
 }
 BROWSER_WORDS = {"html", "modules", "bootstrap", "dashboard", "ready", "invoice", "report",
                  "preview", "requested", "received", "timeout", "network", "response", "cancelled",
-                 "saved", "render", "invocation", "settings"}
+                 "saved", "render", "invocation", "settings", "completed", "failed"}
 DEBUG_MODULES = {
     "backend.api", "backend.database", "backend.modules.invoices.service", "backend.modules.backup.service",
     "backend.modules.products.service", "backend.modules.auth.service", "backend.modules.migration.service",
@@ -167,17 +167,31 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
         limits["login"] = True
         try:
             payload = await read_json(request, 1024)
-            token = await run_in_threadpool(auth.login, payload.get("password"))
+            username = payload["username"] if "username" in payload else None
+            if "username" in payload and not isinstance(username, str):
+                raise HTTPException(400, "Enter your Shop Manager username")
+            token = await run_in_threadpool(auth.login, payload.get("password"), username)
+        except ShopSignInUnavailable:
+            audit("monitor.login_unavailable", "WARNING")
+            raise HTTPException(503, "Shop Manager sign-in is unavailable. Start Shop Manager and try again.") from None
+        except ShopSignInLocked:
+            audit("monitor.login_failed", "WARNING", reason="locked")
+            raise HTTPException(429, "Shop Manager has temporarily locked this account. Try again later.") from None
         finally:
             limits["login"] = False
         if not token:
             audit("monitor.login_failed", "WARNING")
-            raise HTTPException(401, "Invalid monitoring credential")
+            raise HTTPException(401, "The username or password was not accepted" if username is not None
+                                else "The offline monitoring password was not accepted")
         audit("monitor.login")
         response = JSONResponse({"csrf": auth.session(token)["csrf"]})
-        response.set_cookie(COOKIE, token, max_age=1800, path="/monitor/", httponly=True,
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, path="/monitor/", httponly=True,
                             samesite="strict", secure=secure)
         return response
+
+    @app.get(API + "/login/options")
+    async def login_options():
+        return {"offline_password": auth.credential() is not None}
 
     @app.get(API + "/session")
     async def session(credential=Depends(require_admin)):
@@ -238,6 +252,9 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
                    kind: Annotated[str | None, Query(max_length=100)] = None,
                    q: Annotated[str | None, Query(max_length=80)] = None,
                    start: float | None = None, end: float | None = None):
+        if any(value is not None and not math.isfinite(value) for value in (start, end)) or (
+                start is not None and end is not None and start > end):
+            raise HTTPException(400, "Enter a valid time range with the start before the end")
         store = monitor.store
         if store is None:
             raise HTTPException(503, "Waiting for the local index")
@@ -296,7 +313,8 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
         stages = ("backend.launch", "backend.start", "backend.stage", "backend.ready", "backend.failure",
                   "backend.start_failed", "frontend.startup", "frontend.entry_failed", "frontend.launch_failed",
                   "monitor.launch_failed", "monitor.start", "monitor.start_failed")
-        results = await read_store(lambda: [row for name in stages for row in store.query(kind=name, boot=boot, limit=12)])
+        results = await read_store(lambda: [row for name in stages
+                                           for row in store.query(kind=name, boot=boot, limit=24, newest_at=True)])
         return {"items": sorted(results, key=lambda row: row["at"], reverse=True)}
 
     @app.get(API + "/backup", dependencies=[Depends(require_admin)])
@@ -306,7 +324,7 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
             raise HTTPException(503, "Waiting for the local index")
         def read_backup():
             rows = [row for name in ("backup.generate", "backup.restore", "migration.import")
-                    for row in store.query(kind=name, limit=30)]
+                    for row in store.query(kind=name, limit=30, newest_at=True)]
             return {"items": sorted(rows, key=lambda row: row["at"], reverse=True),
                     "latest_success": {name: max((r["at"] for r in rows if r["event"] == name and
                                                  r["details"].get("outcome") == "completed"), default=None)
@@ -329,11 +347,19 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
             "monitor": store.query(kind="monitor.sample", limit=40),
         })
 
+    @app.get(API + "/billing-health", dependencies=[Depends(require_admin)])
+    async def billing_health(hours: Literal["1", "6", "24"] = "1"):
+        if not monitor.store:
+            raise HTTPException(503, "Waiting for the local index")
+        end = time.time()
+        return await read_store(monitor.store.billing_health, end - int(hours) * 3600, end)
+
     @app.get(API + "/database", dependencies=[Depends(require_admin)])
-    async def database():
-        result = await inspector.basic()
+    async def database(refresh: bool = False):
+        result = await inspector.basic(refresh=refresh)
         audit("inspector.basic", outcome=result["state"])
-        return result
+        return {**result, "application_observation": monitor.observed.get("database"),
+                "configuration_file": str(root / "state" / "monitor.env")}
 
     @app.post(API + "/inspector/unlock", dependencies=[Depends(require_write)])
     async def unlock_inspector(request: Request, credential=Depends(require_admin)):
@@ -344,12 +370,16 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
         limits["login"] = True
         try:
             payload = await read_json(request, 1024)
-            identity = await run_in_threadpool(auth.verify, payload.get("password"))
+            identity = await run_in_threadpool(auth.verify, payload.get("password"), credential.get("username"))
+        except ShopSignInUnavailable:
+            raise HTTPException(503, "Shop Manager sign-in is unavailable. Try again when it is running.") from None
+        except ShopSignInLocked:
+            raise HTTPException(429, "Shop Manager has temporarily locked this account. Try again later.") from None
         finally:
             limits["login"] = False
         if not identity or identity["generation"] != credential["generation"]:
             audit("inspector.unlock_denied", "WARNING")
-            raise HTTPException(403, "The monitoring password was rejected")
+            raise HTTPException(403, "The password was not accepted")
         credential["inspector_until"] = time.monotonic() + 300
         audit("inspector.unlocked")
         return {"expires_in": 300}
@@ -361,7 +391,7 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
                          credential=Depends(require_admin)):
         if credential.get("inspector_until", 0) < time.monotonic():
             audit("inspector.denied", "WARNING", collection=collection, reason="reauthentication_required")
-            raise HTTPException(403, "Unlock advanced inspection with the monitoring password")
+            raise HTTPException(403, "Confirm your password to unlock advanced inspection")
         started = time.perf_counter()
         try:
             result = await inspector.browse(collection, cursor, count)
@@ -410,7 +440,8 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
                 return "\n".join(compact(row) for row in rows) + "\n", "application/x-ndjson", "jsonl"
             stream = io.StringIO()
             writer = csv.writer(stream)
-            columns = ("at", "level", "category", "module", "event", "request", "operation", "details")
+            columns = ("at", "level", "category", "module", "event", "producer", "id", "boot", "request", "operation",
+                       "details", "error")
             writer.writerow(columns)
             for row in rows:
                 values = (compact(row[key]) if isinstance(row.get(key), dict) else str(row.get(key) or "") for key in columns)
@@ -423,9 +454,16 @@ def make_app(root=None, monitor_port=None, *, inspector=None):
     @app.get(API + "/settings", dependencies=[Depends(require_admin)])
     async def current_settings():
         config = settings(root)
-        return {"debug": config.get("debug", {}), "modules": sorted(DEBUG_MODULES), "advanced": inspector.preview_enabled,
+        debug = config.get("debug")
+        now = time.time()
+        active = {module: expires for module, expires in debug.items()
+                  if module in DEBUG_MODULES and type(expires) in (int, float) and now < expires < now + 1801
+                  } if isinstance(debug, dict) else {}
+        return {"debug": active, "modules": sorted(DEBUG_MODULES), "advanced": inspector.preview_enabled,
                 "pos_maintenance_until": config.get("pos_maintenance_until"),
-                "retention": {lane: {"mib": config.get(f"{lane}_mib", size), "days": config.get(f"{lane}_days", days)}
+                "retention": {lane: {"mib": number(config.get(f"{lane}_mib"), size, 1, size),
+                                     "days": number(config.get(f"{lane}_days"), days, 1, 365),
+                                     "default_mib": size, "default_days": days}
                               for lane, (size, days) in DEFAULT_LIMITS.items()}}
 
     @app.post(API + "/pos-maintenance", dependencies=[Depends(require_write)])

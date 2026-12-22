@@ -105,7 +105,7 @@ async def get_current_session(
             user_id=user_id,
             username=username,
             token_version=token_version,
-            role=user["role"] if user.get("role") in ("admin", "administrator") else "operator",
+            role=user["role"] if user.get("role") in ("admin", "administrator", "billing_owner") else "operator",
         )
 
     except jwt.ExpiredSignatureError:

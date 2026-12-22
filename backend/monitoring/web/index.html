@@ -9,24 +9,34 @@
   <script type="module" src="/monitor/assets/monitor.js"></script>
 </head>
 <body>
+  <a href="#heading" id="skip" class="skip" hidden>Skip to content</a>
   <header class="top"><a class="brand" href="#overview">Shop Manager OS <span>Monitor</span></a><button id="sign-out" hidden>Sign out</button></header>
+  <main id="checking-session"><p role="status">Checking monitoring session…</p></main>
+  <noscript><p>Enable JavaScript to sign in to the monitoring dashboard.</p></noscript>
   <main id="login" hidden>
     <form id="login-form" class="sign-in">
-      <h1>Monitoring administrator</h1>
-      <label for="password">Monitoring password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
-      <button type="submit" class="primary">Sign in</button>
+      <h1>Sign in to monitoring</h1>
+      <p id="login-help" class="muted">Use your Shop Manager username and password.</p>
+      <label id="username-field">Shop Manager username
+        <input id="username" name="username" autocomplete="username" required maxlength="50">
+      </label>
+      <label for="password" id="password-label">Shop Manager password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="100">
+      <button id="submit-login" type="submit" class="primary">Sign in</button>
+      <button id="offline-sign-in" type="button" hidden>Use offline monitoring password</button>
       <p id="login-error" role="alert"></p>
     </form>
   </main>
   <div id="workspace" class="workspace" hidden>
     <nav aria-label="Monitoring views">
-      <a href="#overview">Overview</a><a href="#logs">Logs</a><a href="#trace">Trace</a><a href="#archive">Retained files</a><a href="#reliability">Reliability</a>
-      <a href="#performance">Performance</a><a href="#database">Database</a><a href="#startup">Startup</a>
-      <a href="#backup">Backup health</a><a href="#settings">Settings</a>
+      <ul><li><a href="#overview">Overview</a></li><li><a href="#logs">Logs</a></li>
+      <li><a href="#trace">Trace</a></li><li><a href="#archive">Retained files</a></li><li><a href="#reliability">Reliability</a></li>
+      <li><a href="#performance">Performance</a></li><li><a href="#billing">Billing Health</a></li><li><a href="#database">Database</a></li><li><a href="#startup">Startup</a></li>
+      <li><a href="#backup">Backup health</a></li><li><a href="#settings">Settings</a></li></ul>
     </nav>
     <main>
-      <div class="view-heading"><h1 id="heading"></h1><button type="button" id="refresh">Refresh</button></div>
+      <div class="view-heading"><div><h1 id="heading" tabindex="-1"></h1><p id="view-help" class="muted"></p></div>
+        <button type="button" id="refresh">Refresh</button></div>
       <p id="notice" role="status" aria-live="polite"></p>
       <section id="controls" aria-label="View controls"></section>
       <div id="content"></div>

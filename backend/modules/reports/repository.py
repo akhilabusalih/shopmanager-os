@@ -10,6 +10,8 @@ from typing import Any, Sequence
 
 from bson.decimal128 import Decimal128
 
+from backend.shared.validators.gstin_validator import STATE_CODE_NAMES
+
 
 def _to_float(val: Any) -> float:
     if val is None:
@@ -60,12 +62,13 @@ class ReportsRepository:
         for doc in docs:
             inv_dt = doc.get("invoice_date")
             inv_date_val = inv_dt.date() if isinstance(inv_dt, datetime) else inv_dt
+            state_code = (doc.get("calculation") or {}).get("tax_context", {}).get("place_of_supply")
             results.append({
                 "invoice_number": doc.get("invoice_no", ""),
                 "invoice_date": inv_date_val,
                 "customer_name": doc.get("customer_name", ""),
                 "customer_gstin": doc.get("customer_gstin") or "",
-                "place_of_supply": doc.get("customer_state") or "",
+                "place_of_supply": (STATE_CODE_NAMES.get(state_code, state_code) if state_code else doc.get("customer_state")) or "",
                 "taxable_amount": round(_to_float(doc.get("subtotal")), 2),
                 "cgst_amount": round(_to_float(doc.get("cgst")), 2),
                 "sgst_amount": round(_to_float(doc.get("sgst")), 2),

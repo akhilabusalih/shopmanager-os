@@ -32,7 +32,7 @@ def convert_to_bson_types(val: Any) -> Any:
         return str(val)
     if isinstance(val, dict):
         return {k: convert_to_bson_types(v) for k, v in val.items()}
-    if isinstance(val, list):
+    if isinstance(val, (list, tuple)):
         return [convert_to_bson_types(v) for v in val]
     return val
 

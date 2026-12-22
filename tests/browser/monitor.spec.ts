@@ -6,6 +6,15 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
+test('the frontend monitor address redirects to the standalone dashboard', async ({ request }) => {
+  const target = process.env.SHOP_MONITOR_DEV_TARGET || 'http://127.0.0.1:8765';
+  for (const path of ['/monitor', '/monitor/']) {
+    const response = await request.get(path, {maxRedirects: 0});
+    expect(response.status()).toBe(302);
+    expect(response.headers().location).toBe(new URL('/monitor/', target).href);
+  }
+});
+
 test('standalone monitoring serves authenticated real telemetry with POS and MongoDB offline', async ({ page }) => {
   const python = process.env.MONITOR_TEST_PYTHON;
   test.skip(!python, 'Set MONITOR_TEST_PYTHON to the project Python executable');
@@ -42,17 +51,25 @@ test('standalone monitoring serves authenticated real telemetry with POS and Mon
     });
     await expect.poll(async () => (await fetch(url + '/monitor/').catch(() => null))?.status, {timeout: 10000}).toBe(200);
     await page.goto(url + '/monitor/');
-    await page.getByLabel('Monitoring password').fill(password);
+    await expect(page.getByLabel('Shop Manager username')).toBeVisible();
+    await expect(page.getByLabel('Shop Manager password')).toBeVisible();
+    await page.getByRole('button', {name:'Use offline monitoring password'}).click();
+    await page.getByLabel('Offline monitoring password').fill(password);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     await expect(page.getByText('Backend API', { exact:true })).toBeVisible();
+    await page.getByRole('link', {name:'Billing Health', exact:true}).click();
+    await expect(page.getByRole('heading', {name:'Billing Health', exact:true})).toBeVisible();
+    await expect(page.getByText('Waiting for an observation', {exact:true})).toBeVisible();
+    await page.getByRole('link', {name:'Last 6 h', exact:true}).click();
+    await expect(page.getByRole('heading', {name:'Transaction and lifecycle counts', exact:true})).toBeVisible();
     const response = await fetch(url + '/__shop_telemetry', { method: 'POST',
       headers: {'Content-Type':'application/json', Origin:'http://127.0.0.1:5193'},
       body: JSON.stringify({events:[{name:'frontend.entry_failed',stage:'html'}]}),
     });
     expect(response.status).toBe(204);
     await page.getByRole('link', {name:'Logs'}).click();
-    await expect(page.getByText('frontend.entry_failed', { exact:true })).toBeVisible({timeout: 8000});
+    await expect(page.getByText('Application entry failed', { exact:true })).toBeVisible({timeout: 8000});
     await page.getByRole('link', {name:'Retained files', exact:true}).click();
     await page.getByRole('link', {name:archiveId}).click();
     await expect(page.getByText('fixture.archived_error', {exact:true})).toBeVisible();
@@ -60,9 +77,9 @@ test('standalone monitoring serves authenticated real telemetry with POS and Mon
     await page.getByRole('link', {name:'Find operation in this file'}).click();
     await expect(page.getByLabel('Operation or request ID')).toHaveValue('c'.repeat(32));
     await page.getByRole('link', {name:'Database'}).click();
-    await expect(page.getByText('unavailable', {exact:true})).toBeVisible();
+    await expect(page.getByText('Disconnected', {exact:true})).toBeVisible();
     await page.getByRole('button', {name:'Sign out'}).click();
-    await expect(page.getByRole('heading', {name:'Monitoring administrator'})).toBeVisible();
+    await expect(page.getByRole('heading', {name:'Sign in to monitoring'})).toBeVisible();
   } finally {
     if (child?.pid && child.exitCode === null) {
       // Windows Python virtual environments may use a launcher with a child process.

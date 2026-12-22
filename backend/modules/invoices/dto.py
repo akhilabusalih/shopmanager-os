@@ -14,6 +14,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.modules.invoices.models import AmountSource, InvoiceTransport, LINE_AMOUNTS, LineAmount
+
 if TYPE_CHECKING:
     from backend.modules.invoices.models import InvoiceDoc
 
@@ -33,7 +35,7 @@ class InvoiceItemCreate(BaseModel):
     gst_rate: float = Field(..., ge=0, le=100)
 
 
-class InvoiceCreate(BaseModel):
+class InvoiceCreate(InvoiceTransport):
     invoice_date: date
     status: Literal["Paid", "Credit"] = "Paid"
 
@@ -44,6 +46,8 @@ class InvoiceCreate(BaseModel):
     customer_gstin: Optional[str] = Field(default=None, max_length=15)
     customer_state: Optional[str] = Field(default=None, max_length=50)
     customer_state_code: Optional[str] = Field(default=None, max_length=5)
+    buyer_state_code: str | None = Field(default=None, max_length=5)
+    signatory_name: str | None = None
 
     subtotal: float = Field(..., ge=0)
     cgst: float = Field(default=0.0, ge=0)
@@ -81,6 +85,10 @@ class InvoiceItemResponse(BaseModel):
     sgst_amt: Optional[float] = None
     igst_amt: Optional[float] = None
     total_amt: Optional[float] = None
+    amount_sources: dict[LineAmount, AmountSource] = Field(default_factory=dict)
+    applied_rate: str | None = None
+    applied_rate_basis: Literal["exclusive", "inclusive"] | None = None
+    discount: float | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -107,6 +115,10 @@ class InvoiceItemResponse(BaseModel):
             sgst_amt=_f(getattr(item, "sgst_amt", None)),
             igst_amt=_f(getattr(item, "igst_amt", None)),
             total_amt=_f(getattr(item, "total_amt", None)),
+            amount_sources={field: item.amount_source(field) for field in LINE_AMOUNTS},
+            applied_rate=str(item.calculation.pricing.rate.amount) if item.calculation else str(item.rate),
+            applied_rate_basis=item.calculation.pricing.rate.basis if item.calculation else None,
+            discount=_f(item.calculation.discount) if item.calculation else None,
         )
 
 
@@ -134,6 +146,10 @@ class InvoiceResponse(BaseModel):
     payment_method: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    pricing_revision_id: str | None = None
+    calculation_revision_id: str | None = None
+    discount_total: float | None = None
+    line_reconciliation: Literal["matched", "mismatch", "incomplete"] = "incomplete"
 
     items: list[InvoiceItemResponse] = Field(default_factory=list)
 
@@ -168,5 +184,9 @@ class InvoiceResponse(BaseModel):
             payment_method=doc.payment_method,
             created_at=doc.created_at,
             updated_at=doc.updated_at,
+            pricing_revision_id=doc.calculation.pricing_revision_id if doc.calculation else None,
+            calculation_revision_id=doc.calculation.calculation_revision_id if doc.calculation else None,
+            discount_total=_f(doc.calculation.discount_total) if doc.calculation else None,
+            line_reconciliation=doc.line_reconciliation(),
             items=[InvoiceItemResponse.from_item_doc(i) for i in doc.items],
         )

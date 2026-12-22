@@ -26,6 +26,7 @@ HEALTH_EVENTS = frozenset((
     "backend.ready", "backend.stop", "database.probe", "frontend.heartbeat", "frontend.network",
     "monitor.canary", "shop.observation", "process.sample", "monitor.sample", "api.metric", "database.metric",
     "component.failed", "component.recovered", "backup.generate", "backup.restore", "migration.import",
+    "billing.checkout_health",
 ))
 LANES = {"DEBUG": "debug", "INFO": "routine", "WARNING": "routine", "ERROR": "error", "CRITICAL": "critical"}
 CATEGORIES = frozenset(("application", "backend", "database", "frontend", "hardware", "security",
@@ -37,7 +38,7 @@ WORDS = {"stage", "outcome", "reason", "method", "component", "version", "mode",
          "collection", "format", "level", "target_module"}
 NUMBERS = {"duration_ms", "cpu_ms", "rss_bytes", "status", "count", "errors", "retry", "delay_ms",
            "slot", "available_bytes", "dropped", "queued", "ingest_ms", "write_ms", "port", "exit_code",
-           "expires", "rows", "pid", "cutoff", "bytes"}
+           "expires", "rows", "pid", "cutoff", "bytes", "oldest_seconds"}
 FLAGS = {"replica", "transaction_ready", "online", "planned"}
 _sinks = {}
 _initialization = threading.Lock()
@@ -54,7 +55,11 @@ def correlation(value):
 def safe_details(values):
     result = {}
     for key, value in values.items():
-        if key == "version" and isinstance(value, str) and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,31}", value):
+        if key in {"actor_id", "version_id"} and isinstance(value, str) and re.fullmatch(
+            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+        ):
+            result[key] = value
+        elif key == "version" and isinstance(value, str) and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,31}", value):
             result[key] = value
         elif key in WORDS and identifier(value, None):
             result[key] = value

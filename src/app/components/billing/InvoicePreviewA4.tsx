@@ -1,6 +1,7 @@
 import type { InvoiceItem, Customer, InvoiceDetails } from "./billingTypes";
 import { computeItemTotals, computeInvoiceTotals } from "./billingTypes";
 import { fmt, numberToWords, getShopInfo } from "./billingUtils";
+import type { quoteTotals } from "./authoritativeQuote";
 
 interface InvoicePreviewA4Props {
   details: InvoiceDetails;
@@ -9,15 +10,16 @@ interface InvoicePreviewA4Props {
   walkinPhone: string;
   isWalkin: boolean;
   items: InvoiceItem[];
+  quotedTotals?: ReturnType<typeof quoteTotals>;
 }
 
 const MIN_ROWS = 6;
 
 export function InvoicePreviewA4({
-  details, customer, walkinName, walkinPhone, isWalkin, items,
+  details, customer, walkinName, walkinPhone, isWalkin, items, quotedTotals,
 }: InvoicePreviewA4Props) {
   const shop = getShopInfo();
-  const totals = computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
+  const totals = quotedTotals ?? computeInvoiceTotals(items, !isWalkin && !!customer?.stateCode && customer.stateCode !== shop.stateCode);
 
   const billTo = isWalkin
     ? { name: walkinName || "Walk-in Customer", phone: walkinPhone, gstin: "", address: "", state: "", stateCode: "" }
@@ -132,7 +134,7 @@ export function InvoicePreviewA4({
         </thead>
         <tbody>
           {paddedItems.map((item, idx) => {
-            const t = item ? computeItemTotals(item) : null;
+            const t = item ? item.amounts ?? computeItemTotals(item) : null;
             return (
               <tr key={item?.id ?? `empty-${idx}`} style={{ borderBottom: "1px solid #ddd", minHeight: "22px" }}>
                 <td style={{ padding: "4px 6px", textAlign: "center", borderRight: "1px solid #ddd", color: item ? "#000" : "transparent" }}>
@@ -148,7 +150,7 @@ export function InvoicePreviewA4({
                   {item ? item.qty : " "}
                 </td>
                 <td style={{ padding: "4px 6px", textAlign: "right", borderRight: "1px solid #ddd" }}>
-                  {t ? fmt(item!.rate) : " "}
+                  {item?.quoted ? `₹${item.quoted.rate.amount}${item.quoted.rate.basis === "inclusive" ? " incl. GST" : ""}` : t ? fmt(item!.rate) : " "}
                 </td>
                 <td style={{ padding: "4px 6px", textAlign: "center", borderRight: "1px solid #ddd" }}>
                   {item ? `${item.gstRate}%` : " "}
@@ -171,7 +173,7 @@ export function InvoicePreviewA4({
         <div style={{ flex: 1, padding: "8px 12px", borderRight: "1px solid #000" }}>
           <div style={{ fontWeight: 700, marginBottom: 3, fontSize: "10px" }}>Total Amount In Words:</div>
           <div style={{ fontStyle: "italic", textTransform: "uppercase", fontSize: "10px", lineHeight: 1.5 }}>
-            {totals.grandTotal > 0 ? numberToWords(totals.grandTotal) : "—"}
+            {quotedTotals?.amountInWords ?? (totals.grandTotal > 0 ? numberToWords(totals.grandTotal) : "—")}
           </div>
         </div>
 
@@ -179,6 +181,7 @@ export function InvoicePreviewA4({
         <div style={{ minWidth: "220px" }}>
           {[
             { label: "Taxable Amount", val: totals.totalTaxable, bold: false },
+            ...(quotedTotals?.discount ? [{ label: "Pre-tax discount included", val: quotedTotals.discount, bold: false }] : []),
             { label: `CGST`, val: totals.totalCGST, bold: false },
             { label: `SGST`, val: totals.totalSGST, bold: false },
             { label: `IGST`, val: totals.totalIGST, bold: false },

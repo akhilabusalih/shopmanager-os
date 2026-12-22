@@ -52,6 +52,16 @@ from typing import List
 from backend.shared.constants.gst_rates import VALID_GST_RATES
 
 
+def round_money(amount: Decimal) -> Decimal:
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def round_split_gst(taxable_base: Decimal, gst_rate: Decimal) -> tuple[Decimal, Decimal]:
+    """Return the rounded taxable amount and each half under the saved baseline."""
+    gst_amount = taxable_base * gst_rate / 100
+    return round_money(taxable_base), round_money(gst_amount / 2)
+
+
 @dataclass
 class ItemGSTTotals:
     """
@@ -90,7 +100,7 @@ def _round_inr(amount: float) -> float:
     @param amount: The amount to round.
     @returns float: Amount rounded to 2 decimal places.
     """
-    return float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return float(round_money(Decimal(str(amount))))
 
 
 class GSTService:
@@ -138,26 +148,12 @@ class GSTService:
         @returns ItemGSTTotals: Computed amounts for this line item
         """
         # Step 1: Calculate taxable amount (value before GST)
-        taxable_amt = Decimal(str(qty)) * Decimal(str(rate))
-
-        # Step 2: Calculate total GST on this line item
-        # Example: 1000 × (18/100) = 180
-        gst_amount = taxable_amt * Decimal(str(gst_rate)) / Decimal("100")
-
-        # Step 3: Split GST equally between CGST and SGST
-        # Example: 180 / 2 = 90 CGST + 90 SGST
-        cgst_amt = gst_amount / 2
-        sgst_amt = gst_amount / 2
-
-        # Step 4: Total amount including GST
-        total_amt = taxable_amt + gst_amount
-
-        # Step 5: Round all amounts to 2 decimal places
+        taxable, half = round_split_gst(Decimal(str(qty)) * Decimal(str(rate)), Decimal(str(gst_rate)))
         return ItemGSTTotals(
-            taxable_amt=_round_inr(taxable_amt),
-            cgst_amt=_round_inr(cgst_amt),
-            sgst_amt=_round_inr(sgst_amt),
-            total_amt=_round_inr(taxable_amt) + _round_inr(cgst_amt) + _round_inr(sgst_amt),
+            taxable_amt=float(taxable),
+            cgst_amt=float(half),
+            sgst_amt=float(half),
+            total_amt=float(taxable) + float(half) + float(half),
         )
 
     @staticmethod

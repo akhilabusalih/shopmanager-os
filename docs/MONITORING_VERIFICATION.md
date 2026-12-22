@@ -13,11 +13,44 @@ This report follows the final application diagnostics scope clarification. The r
 ## Implemented architecture
 
 - The POS uses one event schema, with request and operation IDs, fixed metadata fields, and sanitized exception frames. Bounded background writers separate DEBUG, routine, ERROR, and CRITICAL evidence. MongoDB is outside the active logging write path. Older MongoDB diagnostics remain accessible through a restricted, sanitized legacy interface.
-- The monitor is a separate loopback application serving local HTML, CSS, and JavaScript. It has a separate administrator credential, scoped sessions, CSRF-protected changes, bounded browser intake, search and exports, evidence-driven health, incident history, performance aggregates, and read-only database inspection.
+- The monitor is a separate loopback application serving local HTML, CSS, and JavaScript. It accepts the Shop Manager account for normal sign-in and supports an optional offline password. It uses scoped sessions and CSRF-protected changes and provides bounded browser intake, search and exports, evidence-driven health, incident history, performance aggregates, and read-only database inspection.
 - SQLite indexes recent logs. The authenticated archive browser reads bounded pages directly from sealed JSONL or gzip files, including evidence outside the index. Compressed, checksummed history checkpoints retain two summary generations independently of SQLite. Recovery restores summaries, rebuilds search, and deduplicates replay using source offsets and event IDs.
 - The normal backend launcher starts the detached monitor before loading FastAPI. A shared OS lock prevents multiple dashboard listeners in one installation. The owner requests graceful shutdown on normal exit. A startup failure preserves separate dashboard access. Task Scheduler, Windows Job Objects, and the Event Log watchdog are optional deployment features.
 - The MongoDB adapter handles the connectivity observations, driver events, read-only inspection, and provider errors. The monitor reads provider-neutral database events and accepts older stored metric records. ERROR overload reserves prioritize distinct signatures, with a separate allowance for correlated and security events.
 - Diagnostic views include operation tracing, startup stages, backup generation and restore outcomes, recurring incidents, and automatically expiring per-module debug overrides. Advanced inspection ships disabled and requires a read-scoped MongoDB identity and administrator reauthentication.
+
+## Dashboard polish verification
+
+The dashboard stays on standalone HTML, CSS and JavaScript. The visual review covered the rendered pages in Microsoft Edge at 1440 and 390 pixels wide. The headed browser walkthrough used an isolated POS backend, a disposable replica-set database, an authenticated inspector fixture, and real invoice, stock, print-view and backup requests. It also exercised controlled response delays and errors. The live shop’s records and settings were outside those checks.
+
+| Section | What changed and what was checked |
+| --- | --- |
+| Header and sign-in | Visible Sign out label, responsive navigation, focus indicators and a loading state. Verified Shop Manager sign-in, wrong password, logout and expired-session recovery. |
+| Overview | Readable health cards and expandable local index diagnostics. Verified report download, refresh after a failed response, and access from an existing session after the isolated POS process stopped. |
+| Application logs | Aligned filters with validation and a live view. Verified text search, no matches, older/newer navigation, event details, CSV and JSONL downloads. |
+| Operation trace | Chronological descriptions and raw evidence. Followed a real transaction through invoice creation, stock checks, commit and the saved HTML request. |
+| Retained files | File catalog, filtered reads and forward/backward paging. Verified browsing a real retained log from a prior isolated workload. |
+| Reliability | Coverage, unknown time and observed availability use recorded evidence. Reviewed the daily table, incident state and insufficient-data indicators. |
+| Performance | Labeled duration bounds and process memory/CPU observations. Reviewed real event aggregates and process samples. |
+| Database | POS observations are visible independently of the inspector. Verified a collection-scoped read-only MongoDB account, masked preview unlock, paging, disconnection, rejection of overprivileged access, and input validation for incomplete or invalid configuration. |
+| Startup | Backend events are grouped by boot ID and browser events use a startup operation ID where recorded. Reviewed real database, index and template stage timings and the measured total. Verified that replayed archived events cannot supersede newer observations. |
+| Backup health | Clear last-success and empty states. Observed real backup generation events through the POS. The walkthrough did not perform a live restore. |
+| Settings | Aligned forms, documented defaults and limits, save feedback, and confirmation for reductions in retention. Verified debug start/clear, retention cancel/save, maintenance start/clear and validation feedback in the isolated installation. |
+
+The screenshot gallery and archive are under the ignored `test-results/monitoring-polish/` directory. They include every dashboard section, the sign-in page, mobile views, a failed request, and a disconnected inspector. Windows desktop automation was unavailable in the session. The visual review used captured Edge screens and the walkthrough used Playwright to exercise the running application in headed Edge.
+
+The build and TypeScript checks passed. All 100 Python tests passed, including a real authenticated MongoDB fixture. All 19 Node tests passed. All 22 Playwright tests passed against the production build in Edge. The cold Vite development run timed out in two dashboard tests during startup, and both of those tests passed against the production build.
+
+In the 65-second isolated stress run at 250 generated events per second, billing committed 124 invoices and left the expected 99,876 inventory units. Five monitoring clients recorded 130 successful requests and three successful exports. The end-to-end operation trace passed. The monitor finished at 425 ms of ingestion lag with zero index errors and zero invalid events. The output used 1.28 MiB. The 5 monitor process samples reached 75.4 MiB resident memory, and measured CPU use averaged 1.46% of one core between the first and last sample. Billing p95 was 20.445 ms in this workload.
+
+The comparison used five trials of 60 invoices per condition on the same isolated Windows replica set. The p95 values are medians of the five trial p95s. Startup measures the two ASGI startup API calls.
+
+| Workload | Billing p95 before polish | Billing p95 after polish | Startup API pair p95 before → after |
+| --- | ---: | ---: | ---: |
+| Normal capture | 14.476 ms | 13.971 ms | 10.273 → 9.228 ms |
+| DEBUG and ERROR burst | 16.132 ms | 16.751 ms | 10.732 → 12.054 ms |
+
+Capture-disabled billing p95 was 13.743 ms. After polish, the normal retest was 1.7% above that baseline and the burst retest was 21.9% above it. A separate current run measured 14.806 ms normal and 19.062 ms burst. The earlier 5% normal target was met in the retest only. The 15% burst target was exceeded in both current runs. The retest writer drained its queues with zero counted ERROR or CRITICAL drops. The data supports the observed storage bounds and evidence preservation in this test, while the burst latency target remains open. Raw measurements are in the ignored `test-results/monitoring-polish/performance/` directory.
 
 ## Instrumentation checklist
 

@@ -64,6 +64,13 @@ class Settings(BaseSettings):
 
     # ── Operational State ────────────────────────────────────────────────────
     MAINTENANCE_MODE: bool = False
+    BILLING_STAGING_ENABLED: bool = False
+    BILLING_PRODUCTION_ENABLED: bool = False
+
+    @property
+    def billing_enabled(self) -> bool:
+        return ((self.ENVIRONMENT == "staging" and self.BILLING_STAGING_ENABLED)
+                or (self.ENVIRONMENT == "production" and self.BILLING_PRODUCTION_ENABLED))
 
     # ── Security ─────────────────────────────────────────────────────────────
     SECRET_KEY: str = "change-this-in-production"

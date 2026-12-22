@@ -67,7 +67,7 @@ def process_sample():
             "duration_ms": (time.time() - _started) * 1000, "pid": os.getpid()}
 
 
-async def backend_heartbeat(probe, interval=15):
+async def backend_heartbeat(probe, interval=15, billing_health=None):
     tick = 0
     while True:
         await asyncio.sleep(interval)
@@ -78,6 +78,9 @@ async def backend_heartbeat(probe, interval=15):
         tick += 1
         if tick % 4 == 0:
             flush_metrics()
+            if billing_health is not None:
+                with suppress(Exception):
+                    await billing_health()
 
 
 class RequestMonitoring:
@@ -119,7 +122,8 @@ class RequestMonitoring:
                     if debug_enabled("backend.api"):
                         emit("backend", "DEBUG", "backend.api", "api.request_detail", route=route,
                              status=status, method=method, duration_ms=elapsed)
-                    if status >= 400 or method in ("PATCH", "POST", "PUT", "DELETE") or elapsed >= 300 or operation_id:
+                    ordinary_quote = route == "/api/v2/invoice-quotes" and status < 400 and elapsed < 300
+                    if not ordinary_quote and (status >= 400 or method in ("PATCH", "POST", "PUT", "DELETE") or elapsed >= 300 or operation_id):
                         emit(_category(group), "WARNING" if status >= 400 else "INFO", "backend.api",
                              "api.request", route=route, status=status, method=method, duration_ms=elapsed)
             except Exception:
@@ -129,7 +133,7 @@ class RequestMonitoring:
                 OPERATION_ID.reset(operation_token)
 
 
-def observe(category, name):
+def observe(category, name, *, metrics_only_success=False):
     """Capture operation completion after the service or transaction returns."""
     def decorate(function):
         module = function.__module__
@@ -147,8 +151,12 @@ def observe(category, name):
                 emit(category, level, module, name, error=problem, outcome="failed",
                      duration_ms=(time.perf_counter() - started) * 1000)
                 raise
-            emit(category, "INFO", module, name, outcome="completed",
-                 duration_ms=(time.perf_counter() - started) * 1000)
+            elapsed = (time.perf_counter() - started) * 1000
+            if metrics_only_success:
+                if enabled():
+                    record_measure("api", name, elapsed, False)
+            else:
+                emit(category, "INFO", module, name, outcome="completed", duration_ms=elapsed)
             return result
         return observed
     return decorate

@@ -38,6 +38,7 @@ htmlcov/
 .hypothesis/
 playwright-report/
 test-results/
+playwright/.cache/
 
 # Environment files and local secrets (keep sanitized examples)
 .env
@@ -47,6 +48,8 @@ test-results/
 !.env.template
 *.local
 /.aws/
+/.codex/
+/.agents/skills/
 
 # Logs and temporary files
 *.log
@@ -65,12 +68,19 @@ yarn-error.log*
 /mongodb-data/
 /data/db/
 shopmanager-backup-*.json
+shopmanager_backup_*.json
+*.bson
+*.bson.gz
 *.db
 *.db-journal
 *.sqlite
 *.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
 *.sqlite3
 *.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
 
 # Generated Graphify artifacts; retain authored wiki documentation
 /graphify-out/*

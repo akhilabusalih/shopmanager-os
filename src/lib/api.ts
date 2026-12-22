@@ -63,7 +63,7 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
 
   // If body is JSON object, stringify and set content-type
   let body = options.body;
-  if (body && typeof body === "object" && !(body instanceof FormData)) {
+  if (body && typeof body === "object" && !(body instanceof FormData) && !(body instanceof Blob)) {
     body = JSON.stringify(body);
     if (!headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
@@ -164,7 +164,8 @@ export async function printInvoice(id: string, output = "a4", operation = operat
     const invoiceFrame = document.createElement("iframe");
     frame = invoiceFrame;
     invoiceFrame.style.cssText = "position:fixed;width:0;height:0;border:0";
-    invoiceFrame.srcdoc = html;
+    invoiceFrame.sandbox.add("allow-same-origin", "allow-modals");
+    invoiceFrame.srcdoc = isolatedPrintHtml(html);
     const abort = () => invoiceFrame.dispatchEvent(new Event("error"));
     try {
       signal.throwIfAborted();
@@ -203,4 +204,8 @@ export async function printInvoice(id: string, output = "a4", operation = operat
       reason === "timeout" ? "The print request timed out" : "Could not open the browser print dialog");
   }
   reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
+}
+
+export function isolatedPrintHtml(html: string) {
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">${html}`;
 }

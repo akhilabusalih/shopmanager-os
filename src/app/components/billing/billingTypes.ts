@@ -1,6 +1,7 @@
 export type CustomerMode = "existing" | "walkin";
 export type OutputMode = "a4" | "thermal";
 export type PaymentMethod = "cash" | "upi" | "bank" | "credit";
+import type { PriceOverride, QuoteBreakdown } from "./authoritativeQuote";
 
 export interface Customer {
   id: string;
@@ -34,6 +35,9 @@ export interface InvoiceItem {
   unit: string;
   rate: number;
   gstRate: number;
+  override?: PriceOverride;
+  quoted?: QuoteBreakdown["items"][number]["calculation"]["pricing"];
+  amounts?: { taxable: number; amount: number };
 }
 
 export interface InvoiceDetails {

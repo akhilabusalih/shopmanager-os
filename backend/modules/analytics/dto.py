@@ -25,6 +25,8 @@ class TopProductItem(BaseModel):
     product_name: str
     quantity_sold: int
     revenue: float
+    original_taxable: float = 0
+    estimated_lines: int = 0
 
 
 class TopCustomerItem(BaseModel):

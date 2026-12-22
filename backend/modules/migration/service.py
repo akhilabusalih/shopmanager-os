@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 
 from backend.monitoring.instrumentation import observe
 from backend.modules.customers.models import CustomerDoc
-from backend.modules.invoices.models import InvoiceDoc, InvoiceItemDoc
+from backend.modules.invoices.models import InvoiceDoc, InvoiceItemDoc, LINE_AMOUNTS
 from backend.modules.migration.dto import MigrationPayload, MigrationReport
 from backend.modules.migration.repository import MigrationRepository
 from backend.modules.products.models import ProductDoc
@@ -112,6 +112,9 @@ class MigrationService:
                     rate=float(item_data.rate),
                     gst_rate=float(item_data.gst_rate or 0.0),
                 )
+                supplied = {field: getattr(item_data, field) for field in LINE_AMOUNTS if getattr(item_data, field) is not None}
+                reconstructed = {field: Decimal(str(getattr(gst, field))) for field in LINE_AMOUNTS if field != "igst_amt"}
+                reconstructed["igst_amt"] = Decimal("0")
                 embedded_items.append(
                     InvoiceItemDoc(
                         product_id=mapped_prod_id,
@@ -121,11 +124,8 @@ class MigrationService:
                         unit=item_data.unit,
                         rate=Decimal(str(item_data.rate)),
                         gst_rate=float(item_data.gst_rate or 0.0),
-                        taxable_amt=Decimal(str(gst.taxable_amt)),
-                        cgst_amt=Decimal(str(gst.cgst_amt)),
-                        sgst_amt=Decimal(str(gst.sgst_amt)),
-                        igst_amt=Decimal("0"),
-                        total_amt=Decimal(str(gst.total_amt)),
+                        amount_sources={field: "original" if field in supplied else "reconstructed" for field in LINE_AMOUNTS},
+                        **{**reconstructed, **supplied},
                     )
                 )
 

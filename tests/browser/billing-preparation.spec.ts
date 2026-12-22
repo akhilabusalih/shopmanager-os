@@ -1,0 +1,47 @@
+import { expect, test } from "@playwright/test";
+
+test("a cashier can prepare pricing with the live calculator while installation actions stay gated", async ({ page }, info) => {
+  test.skip(process.env.BILLING_PREPARATION_FIXTURE !== "1", "Requires the isolated standalone preparation fixture");
+  await page.route(/https:\/\/(fonts\.googleapis|fonts\.gstatic)\.com\/.*/, route => route.abort());
+  await page.goto("/login");
+  await page.getByPlaceholder("Enter operator ID").fill("staging-cashier");
+  await page.getByPlaceholder("Enter passcode").fill("Billing-Staging-2026!");
+  await page.getByRole("button", { name: "Access Terminal" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Billing & Pricing", exact: true }).click();
+  await expect(page.getByText("Installation readiness", { exact: true })).toBeVisible();
+  await expect(page.getByText(/MongoDB is running standalone/)).toBeVisible();
+  await page.getByRole("button", { name: "Start preparation draft" }).click();
+  await page.getByRole("button", { name: "Add profile" }).click();
+  await page.getByLabel("Profile name 1").fill("Local market");
+  await page.getByLabel("Filter products for rate assignment").fill("sample");
+  await page.getByText("Set one rate for filtered products", { exact: true }).click();
+  await page.getByLabel("Bulk amount").fill("88");
+  await page.getByRole("button", { name: "Apply to 2 products" }).click();
+  await page.getByLabel("Default pricing profile").selectOption({ label: "Local market" });
+  await page.getByLabel("Pre-tax line discount method").selectOption("pre_tax_percentage");
+  await page.getByLabel("Line discount (%)").fill("10");
+  await page.getByRole("combobox", { name: "Test product", exact: true }).selectOption({ label: "Sample tea" });
+  await page.getByLabel("Test quantity").fill("10");
+  await page.getByLabel("Test pricing profile").selectOption({ label: "Local market" });
+  await page.getByRole("button", { name: "Preview test invoice" }).click();
+  await expect(page.getByText("₹934.56 payable")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approve|Activate/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByText("Preparation draft saved in this tab.")).toBeVisible();
+  await page.getByRole("region", { name: "Test a bill" }).screenshot({ path: info.outputPath("sample-calculation.png") });
+  const token = await page.evaluate(() => localStorage.getItem("shopmanager_token"));
+  const protectedWrite = await page.request.put("/api/v2/billing/pricing/drafts/00000000-0000-0000-0000-000000000001",
+    { headers: { Authorization: `Bearer ${token}` }, data: {} });
+  expect([404, 405]).toContain(protectedWrite.status());
+  await page.reload();
+  await page.getByRole("button", { name: "Billing & Pricing", exact: true }).click();
+  await expect(page.getByLabel("Profile name 1")).toHaveValue("Local market");
+  await expect(page.getByLabel("Line discount (%)")).toHaveValue("10");
+  await page.setViewportSize({ width: 430, height: 900 });
+  await expect(page.getByLabel("Settings section")).toHaveValue("pricing");
+  const panel = page.getByLabel("Pricing configuration");
+  await expect.poll(() => panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await page.screenshot({ path: info.outputPath("preparation-mobile.png") });
+});

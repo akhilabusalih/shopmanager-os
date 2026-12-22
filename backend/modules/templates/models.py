@@ -15,6 +15,7 @@ class InvoiceTemplateDoc(BaseMongoModel):
     template_type: str  # "a4" or "thermal"
     content: str
     is_default: bool = False
+    managed: bool = False
 
     def __repr__(self) -> str:
         return f"<InvoiceTemplate id={self.id} name={self.name!r} type={self.template_type}>"

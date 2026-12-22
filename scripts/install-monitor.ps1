@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string] $PosIdentity,
     [string] $Root = (Join-Path $env:ProgramData 'ShopManagerOS\Monitoring'),
     [ValidateRange(1024, 65535)][int] $Port = 8765,
-    [ValidateRange(1024, 65535)][int] $BackendPort = 8000
+    [ValidateRange(1024, 65535)][int] $BackendPort = 8000,
+    [switch] $ProvisionOfflinePassword
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,7 +62,7 @@ Set-MonitorPermission (Join-Path $monitorRoot 'backend-state') @("*${posSid}:(OI
 Set-MonitorPermission (Join-Path $monitorRoot 'config') @("*${posSid}:(OI)(CI)RX")
 
 $adminFile = Join-Path $monitorRoot 'state\administrator.json'
-if (!(Test-Path -LiteralPath $adminFile)) {
+if ($ProvisionOfflinePassword -and !(Test-Path -LiteralPath $adminFile)) {
     $env:SHOP_MONITOR_HOME = $monitorRoot
     Push-Location -LiteralPath $repository
     try {

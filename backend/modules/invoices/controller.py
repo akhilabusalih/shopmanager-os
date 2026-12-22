@@ -66,7 +66,7 @@ class InvoiceController:
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["Invoice No", "Date", "Customer Name", "Phone", "Status",
-                         "Subtotal", "CGST", "SGST", "IGST", "Total"])
+                         "Subtotal", "CGST", "SGST", "IGST", "Total", "Pre-tax Discount", "Line Reconciliation"])
         for inv in docs:
             resp = InvoiceResponse.from_mongo_doc(inv)
             writer.writerow([
@@ -80,6 +80,8 @@ class InvoiceController:
                 f"{resp.sgst:.2f}",
                 f"{resp.igst:.2f}",
                 f"{resp.total:.2f}",
+                f"{resp.discount_total:.2f}" if resp.discount_total is not None else "",
+                resp.line_reconciliation,
             ])
         return PlainTextResponse(
             content=output.getvalue(),

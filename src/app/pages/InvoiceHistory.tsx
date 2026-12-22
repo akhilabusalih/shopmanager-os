@@ -18,10 +18,17 @@ type Invoice = {
     hsn: string;
     qty: number;
     rate: number;
+    applied_rate?: string;
+    applied_rate_basis?: "inclusive" | "exclusive";
+    total_amt?: number;
+    amount_sources?: { total_amt?: "original" | "stored_unverified" | "reconstructed" | "unavailable" };
   }>;
   subtotal: number;
   cgst: number;
   sgst: number;
+  igst: number;
+  discount_total?: number;
+  line_reconciliation?: "matched" | "mismatch" | "incomplete";
   total: number;
   status: "Paid" | "Pending" | "Cancelled";
 };
@@ -52,7 +59,7 @@ export function InvoiceHistory() {
     try { await fetchApi(`/invoices/${id}/cancel`, {method: "POST"}); await load(); setSelectedInvoice(null); toast.success("Invoice cancelled"); }
     catch (e: any) { toast.error(e.message); }
   };
-  const reprint = (id: string) => printInvoice(id).catch(e => toast.error(e.message));
+  const reprint = (id: string, format: "a4" | "thermal" = "a4") => printInvoice(id, format).catch(e => toast.error(e.message));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -363,12 +370,21 @@ export function InvoiceHistory() {
                           <td className="py-2 px-3">{item.desc}</td>
                           <td className="py-2 px-3 font-mono text-xs">{item.hsn}</td>
                           <td className="py-2 px-3 text-right">{item.qty}</td>
-                          <td className="py-2 px-3 text-right">₹{item.rate.toFixed(2)}</td>
-                          <td className="py-2 px-3 text-right font-medium">₹{(item.qty * item.rate).toFixed(2)}</td>
+                          <td className="py-2 px-3 text-right">₹{item.applied_rate ?? item.rate.toFixed(2)}{item.applied_rate_basis === "inclusive" ? " incl. GST" : ""}</td>
+                          <td className="py-2 px-3 text-right font-medium">
+                            {item.amount_sources?.total_amt && item.amount_sources.total_amt !== "unavailable" && item.total_amt != null
+                              ? `₹${item.total_amt.toFixed(2)}` : "—"}
+                            {item.amount_sources?.total_amt !== "original" && <small className="block text-slate-600">
+                              {item.amount_sources?.total_amt === "stored_unverified" ? "Stored, unverified"
+                                : item.amount_sources?.total_amt === "reconstructed" ? "Reconstructed" : "Unavailable"}
+                            </small>}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  {selectedInvoice.line_reconciliation === "mismatch" && <p className="mt-2 text-xs text-amber-800">The stored invoice totals differ from the line breakdown.</p>}
+                  {selectedInvoice.line_reconciliation === "incomplete" && <p className="mt-2 text-xs text-slate-600">Some historical line amounts are unavailable. The invoice totals below are the stored figures.</p>}
                 </div>
 
                 <div className="bg-indigo-50 p-4 rounded-lg border border-indigo-100 space-y-2">
@@ -377,26 +393,34 @@ export function InvoiceHistory() {
                     <span className="font-medium">₹{selectedInvoice.subtotal.toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-700">CGST (9%):</span>
+                    <span className="text-slate-700">CGST:</span>
                     <span className="font-medium">₹{selectedInvoice.cgst.toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-700">SGST (9%):</span>
+                    <span className="text-slate-700">SGST:</span>
                     <span className="font-medium">₹{selectedInvoice.sgst.toFixed(2)}</span>
                   </div>
+                  {selectedInvoice.igst > 0 && <div className="flex justify-between text-sm"><span>IGST</span><span>₹{selectedInvoice.igst.toFixed(2)}</span></div>}
+                  {!!selectedInvoice.discount_total && <div className="flex justify-between text-sm"><span>Pre-tax discount included</span><span>₹{selectedInvoice.discount_total.toFixed(2)}</span></div>}
                   <div className="flex justify-between text-lg pt-2 border-t border-indigo-200">
                     <span className="font-bold text-slate-800">Total:</span>
                     <span className="font-bold text-indigo-700">₹{selectedInvoice.total.toFixed(2)}</span>
                   </div>
                 </div>
 
-                <div className="flex gap-3 pt-4 border-t border-slate-200">
+                <div className="flex flex-wrap gap-3 pt-4 border-t border-slate-200">
                   {selectedInvoice.status !== "Cancelled" && <button onClick={() => cancelInvoice(selectedInvoice.id)} className="px-4 py-2 border rounded text-red-700">Cancel invoice</button>}
                   <button
                     onClick={() => reprint(selectedInvoice!.id)}
                     className="flex-1 flex items-center justify-center gap-2 bg-indigo-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors"
                   >
-                    <Printer className="w-4 h-4" /> Print Invoice
+                    <Printer className="w-4 h-4" /> Print A4
+                  </button>
+                  <button
+                    onClick={() => reprint(selectedInvoice!.id, "thermal")}
+                    className="flex-1 flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium hover:bg-slate-50"
+                  >
+                    <Printer className="w-4 h-4" /> Print Thermal
                   </button>
                   <button
                     onClick={() => setSelectedInvoice(null)}

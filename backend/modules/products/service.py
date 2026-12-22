@@ -3,7 +3,7 @@ ShopManager OS — Product Service
 """
 
 from typing import Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from backend.monitoring.instrumentation import observe
 from backend.modules.products.dto import ProductCreate, ProductStockUpdate, ProductUpdate
@@ -56,6 +56,10 @@ class ProductService:
         expected = update_data.pop("expected_stock", None)
         async def update(db):
             query = {"_id": str(product_id)}
+            if {"price", "gst_rate", "unit", "hsn"} & update_data.keys():
+                query["price_revision"] = product.price_revision
+                if product.price_revision is not None:
+                    update_data["price_revision"] = str(uuid4())
             if "stock" in update_data:
                 if expected is None:
                     raise BadRequestException("Reload product before changing stock (expected_stock required)")

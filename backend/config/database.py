@@ -240,12 +240,21 @@ async def init_db_indexes(db: AsyncDatabase | None = None) -> dict[str, list[str
     # 5. invoices
     invoices_indexes = [
         IndexModel([("invoice_no", ASCENDING)], unique=True, name="idx_invoices_no_unique"),
+        IndexModel([("checkout_attempt_id", ASCENDING)], unique=True,
+                   partialFilterExpression={"checkout_attempt_id": {"$type": "string"}},
+                   name="idx_invoice_checkout_attempt"),
         IndexModel([("invoice_date", DESCENDING)], name="idx_invoices_date_desc"),
         IndexModel([("customer_id", ASCENDING)], name="idx_invoices_customer_id"),
         IndexModel([("status", ASCENDING)], name="idx_invoices_status"),
         IndexModel([("items.product_id", ASCENDING)], name="idx_invoices_items_product_id"),
     ]
     created_indexes["invoices"] = await database["invoices"].create_indexes(invoices_indexes)
+
+    checkout_indexes = [
+        IndexModel([("status", ASCENDING), ("updated_at", ASCENDING)], name="idx_checkout_health"),
+        IndexModel([("actor", ASCENDING), ("status", ASCENDING), ("updated_at", DESCENDING)], name="idx_checkout_recovery"),
+    ]
+    created_indexes["billing_checkout_attempts"] = await database["billing_checkout_attempts"].create_indexes(checkout_indexes)
 
     # 6. inventory_logs
     inv_logs_indexes = [

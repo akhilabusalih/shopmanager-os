@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from .config import MIB, number, settings
+from .config import MIB, backend_port, settings
 from .events import correlation, emit, sink
 from .instrumentation import process_sample
 from .store import Store
@@ -134,8 +134,7 @@ class Monitor:
 
     @staticmethod
     def _backend():
-        config_port = number(int(os.getenv("SHOP_MONITOR_BACKEND_PORT", "8000")), 8000, 1024, 65535)
-        connection = http.client.HTTPConnection("127.0.0.1", config_port, timeout=0.5)
+        connection = http.client.HTTPConnection("127.0.0.1", backend_port(), timeout=0.5)
         try:
             connection.request("GET", "/api/health")
             response = connection.getresponse()
@@ -150,7 +149,7 @@ class Monitor:
 
     def _latest(self, kind, age=45):
         if self.store:
-            rows = self.store.query(kind=kind, limit=1)
+            rows = self.store.query(kind=kind, limit=1, newest_at=True)
             if rows and (age is None or time.time() - rows[0]["at"] <= age):
                 return rows[0]
         return None
@@ -284,7 +283,7 @@ class Monitor:
             if stamp and time.time() - stamp > 90:
                 observed[key] = {**record, "status": "unknown", "confirmed": None}
         recent = ([item for level in ("CRITICAL", "ERROR", "WARNING")
-                   for item in store.query(level=level, limit=5)] if store else [])
+                   for item in store.query(level=level, limit=5, newest_at=True)] if store else [])
         return {"components": observed, "backend_ready": ready, "recent": sorted(
             recent, key=lambda item: item["at"], reverse=True)[:10], "monitor": {
             "status": state, "uptime_seconds": round(time.monotonic() - self.start),

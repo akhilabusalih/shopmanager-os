@@ -55,12 +55,13 @@ export function Root() {
     try {
       await session.initialize();
       setBackendStatus("connected");
+      recordStartupPhase("session-initialization", started);
     } catch (err) {
       console.error("Initialization error:", err);
       setStartupError(err instanceof Error ? err.message : "Unable to initialize the application.");
       setBackendStatus("unavailable");
+      recordStartupPhase("session-initialization", started, "failed");
     } finally {
-      recordStartupPhase("session-initialization", started);
       setIsInitializing(false);
       setRetrying(false);
     }

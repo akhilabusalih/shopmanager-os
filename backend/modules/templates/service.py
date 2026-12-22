@@ -9,6 +9,7 @@ from backend.monitoring.instrumentation import observe
 from backend.modules.templates.default_templates import A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE
 from backend.modules.templates.models import InvoiceTemplate
 from backend.modules.templates.repository import InvoiceTemplateRepository
+from backend.modules.templates.versions import TemplateVersions, render_version
 from backend.shared.exceptions.app_exceptions import NotFoundException
 
 
@@ -54,11 +55,14 @@ class InvoiceTemplateService:
 
     @observe("application", "template.select")
     async def get_default_template(self, template_type: str) -> InvoiceTemplate:
+        active = await TemplateVersions(self.repository.db).active_layout(template_type)
+        if active:
+            return active
         template = await self.repository.get_default(template_type)
         if not template:
             # Fallback to the first available if no explicit default exists
             templates = await self.repository.get_all(template_type)
             if templates:
                 return templates[0]
-            raise NotFoundException(f"No {template_type} templates found")
+            return render_version(template_type, None)
         return template

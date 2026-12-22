@@ -2,13 +2,26 @@ import { operationId, reportEvent } from "../../lib/telemetry";
 import { useState, useEffect, useRef } from "react";
 import {
   Store, FileText, Printer, Users, Package, LayoutTemplate, Image,
-  Database, Shield, Info, Save, Upload, Eye, RotateCcw, Trash2,
+  Database, Shield, Info, Save, Upload, Trash2,
   Download, Lock, AlertTriangle, HardDrive, X, Check, ChevronRight,
   Hash, Phone, Mail, MapPin, Building2, CreditCard, RefreshCw,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
 import { fetchApi, allInvoices, listItems } from "../../lib/api";
+import { useCheckoutStatus, type BillingReadinessIssue } from "../components/billing/authoritativeQuote";
+import { PricingConfiguration } from "../components/billing/PricingConfiguration";
+import { InvoiceTemplateSettings } from "../components/billing/InvoiceTemplateSettings";
+
+const billingReadiness: Record<BillingReadinessIssue, string> = {
+  release_disabled: "The deployment flag is off. Ask the installation administrator to complete the rollout checks and enable Billing & Pricing after approval.",
+  policy_missing: "No baseline pricing and calculation policy is installed. The billing owner must approve the baseline before setup.",
+  policy_incomplete: "The saved policy refers to a missing revision. Ask the installation administrator to reconcile the policy records from a verified backup.",
+  replica_set_required: "MongoDB is running standalone. A replica set is required for transactional checkout. Ask the installation administrator to schedule the approved migration.",
+  primary_required: "MongoDB has no writable replica-set primary. Ask the installation administrator to restore database availability, then retry.",
+  seller_state_required: "Set and verify the seller state under GST settings before comparing amounts or issuing a bill.",
+  owner_required: "An authorized billing administrator can edit and approve pricing and calculation rules.",
+};
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -81,6 +94,7 @@ const NAV_GROUPS = [
     label: "Operations",
     items: [
       { id: "invoice", label: "Invoice Preferences", icon: FileText, desc: "Prefix, terms, bank" },
+      { id: "pricing", label: "Billing & Pricing", icon: CreditCard, desc: "Product rates and invoice rules" },
       { id: "print", label: "Print Settings", icon: Printer, desc: "Paper, output defaults" },
     ],
   },
@@ -314,6 +328,7 @@ function BrandingUpload({
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export function Settings() {
+  const { status: checkout, error: checkoutError, retry: retryCheckoutStatus } = useCheckoutStatus(true);
   const [activeSection, setActiveSection] = useState("shop");
   const [settings, setSettings] = useState<SettingsData>({ ...DEFAULT });
   const [hasChanges, setHasChanges] = useState(false);
@@ -437,7 +452,22 @@ export function Settings() {
         settings: { business_name: legacySettings.shop?.businessName, address: legacySettings.shop?.address, phone: legacySettings.shop?.phone, email: legacySettings.shop?.email, gstin: legacySettings.gst?.gstin, invoice_prefix: legacySettings.invoice?.prefix, default_gst_rate: legacySettings.productDefaults?.defaultGSTRate },
         customers: customers.map((c: any) => ({ ...c, state_code: c.state_code || c.stateCode })),
         products: products.map((p: any) => ({ ...p, gst_rate: p.gst_rate ?? p.gstRate })),
-        invoices: invoices.map((i: any) => ({ id: String(i.id), invoice_no: i.invoice_no || i.invoiceNo || String(i.id), invoice_date: i.invoice_date || i.date || new Date().toISOString().slice(0, 10), status: i.status || "Paid", customer_id: i.customer_id || i.customer?.id, customer_name: i.customer_name || i.customer?.name || i.customerName || "Walk-In", customer_phone: i.customer_phone || i.customer?.phone, customer_address: i.customer_address || i.customer?.address, customer_gstin: i.customer_gstin || i.customer?.gstin, customer_state: i.customer_state || i.customer?.state, customer_state_code: i.customer_state_code || i.customer?.stateCode, subtotal: i.subtotal || i.totalTaxable || 0, cgst: i.cgst || i.totalCGST || 0, sgst: i.sgst || i.totalSGST || 0, igst: i.igst || 0, total: i.total || i.grandTotal || 0, payment_method: i.payment_method || i.paymentMethod, items: (i.items || []).map((item: any) => ({ product_id: item.product_id || item.productId, description: item.description || item.desc, hsn: item.hsn || "0000", qty: item.qty, unit: item.unit || "pcs", rate: item.rate || 0, gst_rate: item.gst_rate ?? item.gstRate ?? 0 })) })),
+        invoices: invoices.map((i: any) => ({
+          id: String(i.id), invoice_no: i.invoice_no || i.invoiceNo || String(i.id),
+          invoice_date: i.invoice_date || i.date || new Date().toISOString().slice(0, 10), status: i.status || "Paid",
+          customer_id: i.customer_id || i.customer?.id, customer_name: i.customer_name || i.customer?.name || i.customerName || "Walk-In",
+          customer_phone: i.customer_phone || i.customer?.phone, customer_address: i.customer_address || i.customer?.address,
+          customer_gstin: i.customer_gstin || i.customer?.gstin, customer_state: i.customer_state || i.customer?.state,
+          customer_state_code: i.customer_state_code || i.customer?.stateCode, subtotal: i.subtotal ?? i.totalTaxable ?? 0,
+          cgst: i.cgst ?? i.totalCGST ?? 0, sgst: i.sgst ?? i.totalSGST ?? 0, igst: i.igst ?? 0, total: i.total ?? i.grandTotal ?? 0,
+          payment_method: i.payment_method || i.paymentMethod,
+          items: (i.items || []).map((item: any) => ({
+            product_id: item.product_id || item.productId, description: item.description || item.desc, hsn: item.hsn || "0000",
+            qty: item.qty, unit: item.unit || "pcs", rate: item.rate ?? 0, gst_rate: item.gst_rate ?? item.gstRate ?? 0,
+            taxable_amt: item.taxable_amt, cgst_amt: item.cgst_amt, sgst_amt: item.sgst_amt, igst_amt: item.igst_amt,
+            total_amt: item.total_amt,
+          })),
+        })),
       };
       const report = await fetchApi("/migrate/import-localstorage", { method: "POST", body: payload });
       localStorage.setItem("shopmanager_migrated", "true");
@@ -520,6 +550,48 @@ export function Settings() {
           </div>
         </div>
       );
+
+      case "pricing": {
+        if (checkout?.active && (checkout.can_configure ?? checkout.can_override)) {
+          return <>
+            {checkout.issues?.includes("seller_state_required") && <p role="status" className="m-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+              {billingReadiness.seller_state_required}
+            </p>}
+            <PricingConfiguration unverifiedProducts={checkout.unverified_products} refreshReadiness={retryCheckoutStatus} />
+          </>;
+        }
+
+        return (
+          <div className="max-w-4xl space-y-5">
+            <SectionHeader title="Billing & Pricing" desc="Manage named product rates and invoice calculation rules." />
+            {(checkout || checkoutError) && <PricingConfiguration key="preparation" preparation refreshReadiness={retryCheckoutStatus} />}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+              {checkoutError ? (
+                <>
+                  <p role="alert">Could not check whether Billing &amp; Pricing is available.</p>
+                  <button
+                    type="button"
+                    onClick={retryCheckoutStatus}
+                    className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-900 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-600"
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : (
+                !checkout ? <p role="status">Checking whether Billing &amp; Pricing is available…</p> : <>
+                  <h3 className="font-semibold text-slate-900">{checkout.active ? "Account access" : "Installation readiness"}</h3>
+                  <ul className="mt-2 list-disc space-y-2 pl-5">
+                    {(checkout.issues?.length ? checkout.issues : [checkout.active ? "owner_required" : "release_disabled"] as const)
+                      .map(issue => <li key={issue}>{billingReadiness[issue]}</li>)}
+                    {!!checkout.unverified_products && <li>{checkout.unverified_products} catalog products still need a verified price basis or GST rate.</li>}
+                  </ul>
+                  <button type="button" onClick={retryCheckoutStatus} className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-900">Check again</button>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      }
 
       // ── INVOICE PREFERENCES ───────────────────────────────────────────────
       case "invoice": return (
@@ -722,12 +794,14 @@ export function Settings() {
             </CardBlock>
 
             <CardBlock title="Pricing">
-              <ToggleRow
+              {checkout?.active ? <p className="text-sm text-slate-600">
+                Staged billing reads the verified GST basis for each catalog price. Authorized owners can check it under Billing &amp; Pricing.
+              </p> : <ToggleRow
                 label="Prices Include GST"
                 help="When enabled, entered price is treated as GST-inclusive (MRP mode)"
                 value={settings.productDefaults.priceIncludesGST}
                 onChange={v => update("productDefaults", "priceIncludesGST", v)}
-              />
+              />}
             </CardBlock>
           </div>
         </div>
@@ -737,36 +811,7 @@ export function Settings() {
       case "templates": return (
         <div className="max-w-2xl">
           <SectionHeader title="Invoice Templates" desc="Manage the HTML templates used for printing A4 invoices and thermal receipts." />
-          <div className="space-y-4">
-            {[
-              { label: "A4 GST Invoice Template", desc: "Used for printing full-page GST invoices for business customers.", icon: FileText },
-              { label: "Thermal Receipt Template", desc: "Used for 80mm thermal receipt printing at the point of sale.", icon: Printer },
-            ].map(({ label, desc, icon: Icon }) => (
-              <div key={label} className="bg-slate-50 rounded-xl border border-slate-200 p-5">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-white rounded-lg border border-slate-200 flex items-center justify-center">
-                      <Icon className="w-5 h-5 text-slate-500" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-slate-800">{label}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{desc}</p>
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-1 text-xs font-semibold bg-green-100 text-green-700 rounded-full">Default</span>
-                </div>
-                <div className="flex gap-2">
-                  <ActionBtn onClick={() => toast.info("Template preview — coming soon")} icon={Eye} label="Preview" />
-                  <ActionBtn onClick={() => toast.info("Upload custom template — coming soon")} icon={Upload} label="Upload Custom" />
-                  <ActionBtn onClick={() => toast.success("Template restored to default")} icon={RotateCcw} label="Restore Default" variant="ghost" />
-                </div>
-              </div>
-            ))}
-            <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />
-              <p className="text-xs text-amber-700">Custom template upload accepts Jinja2 HTML templates. Incorrect templates may break invoice rendering. Always test before using in production.</p>
-            </div>
-          </div>
+          <InvoiceTemplateSettings />
         </div>
       );
 
@@ -1007,13 +1052,23 @@ export function Settings() {
     }
   };
 
-  const isActionSection = ["templates", "data", "system"].includes(activeSection);
+  const isActionSection = ["pricing", "templates", "data", "system"].includes(activeSection);
 
   return (
-    <div className="flex h-full overflow-hidden bg-slate-100">
+    <div className="flex h-full flex-col overflow-hidden bg-slate-100 lg:flex-row">
+
+      <label className="block shrink-0 border-b border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700 lg:hidden">
+        Settings section
+        <select className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={activeSection}
+          onChange={event => setActiveSection(event.target.value)}>
+          {NAV_GROUPS.map(group => <optgroup key={group.label} label={group.label}>
+            {group.items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </optgroup>)}
+        </select>
+      </label>
 
       {/* ── Left Navigation Panel ──────────────────────────────────────────── */}
-      <div className="w-56 flex-shrink-0 bg-white border-r border-slate-200 flex flex-col overflow-hidden">
+      <div className="hidden w-56 flex-shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white lg:flex">
         <div className="px-4 py-3.5 border-b border-slate-200">
           <h2 className="text-sm font-bold text-slate-900">Configuration</h2>
           <p className="text-xs text-slate-400 mt-0.5">Application Settings</p>
@@ -1030,6 +1085,7 @@ export function Settings() {
                 return (
                   <button
                     key={item.id}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setActiveSection(item.id)}
                     className={`w-full flex items-center gap-2.5 px-2.5 py-2 mb-0.5 rounded-lg text-left transition-all group ${active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`}
                   >
@@ -1062,7 +1118,7 @@ export function Settings() {
         </div>
 
         {/* Scrollable content */}
-        <div className="flex-1 overflow-y-auto p-8">
+        <div className="flex-1 overflow-y-auto p-4 lg:p-8">
           <AnimatePresence mode="wait">
             <motion.div
               key={activeSection}

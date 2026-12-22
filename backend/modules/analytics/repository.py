@@ -131,11 +131,21 @@ class AnalyticsRepository:
                 }
             },
             {"$unwind": "$items"},
+            {"$set": {
+                "original_item_amount": {"$cond": [
+                    {"$or": [
+                        {"$ne": [{"$ifNull": ["$items.calculation", None]}, None]},
+                        {"$eq": ["$items.amount_sources.taxable_amt", "original"]},
+                    ]}, "$items.taxable_amt", None,
+                ]},
+            }},
             {
                 "$group": {
                     "_id": "$items.description",
                     "quantity_sold": {"$sum": "$items.qty"},
-                    "revenue": {"$sum": {"$multiply": ["$items.qty", "$items.rate"]}},
+                    "revenue": {"$sum": {"$ifNull": ["$original_item_amount", {"$multiply": ["$items.qty", "$items.rate"]}]}},
+                    "original_taxable": {"$sum": "$original_item_amount"},
+                    "estimated_lines": {"$sum": {"$cond": [{"$eq": ["$original_item_amount", None]}, 1, 0]}},
                 }
             },
             {"$sort": {"quantity_sold": -1, "revenue": -1}},
@@ -148,6 +158,8 @@ class AnalyticsRepository:
                 "product_name": r["_id"],
                 "quantity_sold": int(r.get("quantity_sold", 0)),
                 "revenue": round(_to_float(r.get("revenue")), 2),
+                "original_taxable": round(_to_float(r.get("original_taxable")), 2),
+                "estimated_lines": int(r.get("estimated_lines", 0)),
             }
             for r in rows
         ]

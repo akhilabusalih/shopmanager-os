@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1640" height="1432" viewBox="0 0 1640 1432" role="img" aria-labelledby="title desc">
+  <title id="title">ShopManager OS architecture</title>
+  <desc id="desc">React browser, startup and monitoring, FastAPI routers and shared services, MongoDB, and a numbered checkout path from draft through quote, save, and print.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#607a90"/>
+    </marker>
+    <marker id="flowArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#0e736a"/>
+    </marker>
+  </defs>
+  <style>
+    text{font-family:system-ui,sans-serif;fill:#182f45;font-size:15px}
+    .title{font-size:38px;font-weight:750;fill:#fff}
+    .subtitle{font-size:17px;fill:#d0e4ed}
+    .section{font-size:21px;font-weight:750}
+    .head{font-size:18px;font-weight:750}
+    .small{font-size:14px}
+    .code{font-family:monospace;font-size:14px;fill:#304f6c}
+    .dim{fill:#425e75}
+    .panel{fill:#fff;stroke:#b5c9d8}
+    .browser{fill:#eef6fc;stroke:#a7c7df}
+    .ops{fill:#f4f0fb;stroke:#c8b9dc}
+    .store{fill:#edf6f2;stroke:#a5c9b8}
+    .flow{fill:#f2faf7;stroke:#a3ccbf}
+    .arrow,.flow-line{fill:none;stroke:#607a90;stroke-width:2;marker-end:url(#arrow)}
+    .flow-line{stroke:#0e736a;marker-end:url(#flowArrow)}
+    .num{fill:#0e736a}
+    .num-label{fill:#fff;font-weight:750;text-anchor:middle}
+    .rule{stroke:#d7e1eb}
+  </style>
+  <rect width="1640" height="1432" fill="#f6f9fc"/>
+  <rect width="1640" height="106" fill="#142e45"/>
+  <text x="36" y="49" class="title">ShopManager OS</text>
+  <text x="38" y="79" class="subtitle">Retail billing, inventory, shop management and local operations</text>
+
+  <g aria-label="Browser">
+    <rect x="36" y="126" width="1020" height="190" rx="12" class="browser"/>
+    <text x="56" y="156" class="section">Browser · React / TypeScript</text>
+    <text x="56" y="181" class="code">src/main.tsx → src/app/App.tsx → routes.tsx / Root.tsx</text>
+    <path d="M548 190v105" class="rule"/>
+    <text x="56" y="210" class="head">Pages and components</text>
+    <text x="56" y="233">Onboarding · login · lock screen · dashboard</text>
+    <text x="56" y="254">Billing · customers · products · invoice history</text>
+    <text x="56" y="275">Analytics · reports · settings</text>
+    <text x="56" y="296" class="small dim">Navigation, billing forms, and A4 / thermal previews</text>
+    <text x="568" y="210" class="head">src/lib/</text>
+    <text x="568" y="233"><tspan class="code">api.ts</tspan> · authenticated requests and isolated printing</text>
+    <text x="568" y="254"><tspan class="code">session.ts / sessionStore.ts</tspan> · bootstrap and session state</text>
+    <text x="568" y="275"><tspan class="code">startup.ts / telemetry.ts</tspan> · startup UI and events</text>
+    <text x="568" y="296" class="small dim">Browser storage holds session state, preferences, drafts and recovery data</text>
+  </g>
+  <path d="M548 316v30" class="arrow"/>
+  <text x="563" y="337" class="code">/api</text>
+
+  <g aria-label="FastAPI application and routers">
+    <rect x="36" y="350" width="1020" height="423" rx="12" class="panel"/>
+    <text x="56" y="380" class="section">API · backend/main.py</text>
+    <text x="56" y="405">FastAPI lifespan · CORS · request monitoring · exception handling · router registration</text>
+    <path d="M56 421h980M386 433v295M714 433v295" class="rule"/>
+    <text x="56" y="452" class="head">Access and shop data</text>
+    <text x="56" y="478" class="code">auth/routes.py · /api/auth</text>
+    <text x="56" y="498" class="small">Setup, login, session bootstrap, recovery</text>
+    <text x="56" y="523" class="code">settings/routes.py · /api/settings</text>
+    <text x="56" y="543" class="small">Shop, GST, invoice and print preferences</text>
+    <text x="56" y="568" class="code">customers/routes.py · /api/customers</text>
+    <text x="56" y="588" class="small">Customer records and billing details</text>
+    <text x="56" y="613" class="code">products/routes.py · /api/products</text>
+    <text x="56" y="633" class="small">Catalog and stock changes</text>
+    <text x="56" y="673" class="code">inventory/models.py</text>
+    <text x="56" y="693" class="small">Stock movement records</text>
+
+    <text x="405" y="452" class="head">Sales and printing</text>
+    <text x="405" y="478" class="code">billing/routes.py · /api/v2</text>
+    <text x="405" y="498" class="small">Status, pricing setup, quotes, checkout and recovery</text>
+    <text x="405" y="518" class="small">Status router always mounted; sales router gated</text>
+    <text x="405" y="543" class="code">invoices/routes.py · /api/invoices</text>
+    <text x="405" y="563" class="small">Legacy sale, history, export, print, cancellation</text>
+    <text x="405" y="588" class="code">templates/routes.py · /api/templates</text>
+    <text x="405" y="608" class="small">Template versions, upload, preview and activation</text>
+    <text x="405" y="648" class="code">billing/ · invoices/ · templates/</text>
+    <text x="405" y="668" class="small">Pricing revisions, tax calculation and sale writes</text>
+    <text x="405" y="688" class="small">Saved invoice snapshots and Jinja HTML rendering</text>
+    <text x="405" y="708" class="small">Invoice cancellation restores linked stock</text>
+
+    <text x="733" y="452" class="head">Reports and maintenance</text>
+    <text x="733" y="478" class="code">analytics/routes.py · /api/analytics</text>
+    <text x="733" y="498" class="small">Dashboard and business metrics</text>
+    <text x="733" y="523" class="code">reports/routes.py · /api/reports</text>
+    <text x="733" y="543" class="small">Report queries</text>
+    <text x="733" y="568" class="code">backup/routes.py · /api/backup</text>
+    <text x="733" y="588" class="small">Business data export and restore</text>
+    <text x="733" y="613" class="code">migration/routes.py · /api/migrate</text>
+    <text x="733" y="633" class="small">Import of legacy browser data</text>
+    <text x="733" y="658" class="code">diagnostics/routes.py</text>
+    <text x="733" y="678" class="code">/api/settings/diagnostics</text>
+    <text x="733" y="698" class="small">Health, logs and self-test</text>
+    <rect x="56" y="724" width="980" height="29" rx="5" fill="#eef3f8"/>
+    <text x="67" y="743" class="small">backend/modules/ · Routers call domain code for validation, business rules and database access</text>
+  </g>
+
+  <g aria-label="Runtime, monitoring and database">
+    <rect x="1100" y="126" width="504" height="159" rx="12" class="ops"/>
+    <text x="1120" y="156" class="section">Local runtime</text>
+    <text x="1120" y="182" class="code">backend/monitoring/backend_start.py</text>
+    <text x="1120" y="205">Starts Uvicorn and manages local monitoring</text>
+    <text x="1120" y="228">Development · Vite serves the browser</text>
+    <text x="1120" y="251">Production · FastAPI serves the built frontend</text>
+    <text x="1120" y="272" class="code">production_frontend.py · install_frontend()</text>
+    <path d="M1100 202h-39" class="arrow"/>
+    <path d="M1100 253h-22v118h-17" class="arrow"/>
+
+    <rect x="1100" y="308" width="504" height="180" rx="12" class="ops"/>
+    <text x="1120" y="338" class="section">Separate local monitor</text>
+    <text x="1120" y="364" class="code">backend/monitoring/ · app.py + web/</text>
+    <text x="1120" y="387">Browser telemetry, API events and request metrics</text>
+    <text x="1120" y="410">MongoDB probes and inspection · providers/mongo.py</text>
+    <text x="1120" y="433">Local dashboard, event export and retention</text>
+    <text x="1120" y="456" class="code">store.py · segmented local event files</text>
+    <path d="M1040 278h24v38h31" class="arrow"/>
+    <path d="M1056 450h39" class="arrow"/>
+    <path d="M1352 488v38" class="arrow" style="stroke-dasharray:5 4"/>
+
+    <rect x="1100" y="531" width="504" height="273" rx="12" class="store"/>
+    <text x="1120" y="561" class="section">MongoDB · business records</text>
+    <text x="1120" y="588" class="code">backend/config/database.py · async PyMongo</text>
+    <text x="1120" y="611">Connection, health checks and indexes</text>
+    <text x="1120" y="634">Replica set required for multi-document transactions</text>
+    <path d="M1120 650h464" class="rule"/>
+    <text x="1120" y="674">Users, sessions, recovery records and settings</text>
+    <text x="1120" y="695">Customers, products and inventory logs</text>
+    <text x="1120" y="716">Invoices, numbering and invoice templates</text>
+    <text x="1120" y="737">Pricing revisions, checkout attempts and idempotency</text>
+    <text x="1120" y="758">System diagnostics logs</text>
+    <text x="1120" y="784" class="small dim">Stored invoices include customer and item details and amounts</text>
+    <path d="M1056 610h39" class="arrow"/>
+  </g>
+
+  <g aria-label="Shared backend services">
+    <rect x="36" y="793" width="1020" height="86" rx="12" class="panel"/>
+    <path d="M548 773v15" class="arrow"/>
+    <text x="56" y="821" class="head">Shared backend services</text>
+    <text x="56" y="845"><tspan class="code">backend/config/settings.py</tspan> · runtime settings and billing enablement</text>
+    <text x="56" y="866"><tspan class="code">backend/shared/</tspan> · auth guard, BSON models, transactions, GST helpers and invoice numbering</text>
+    <path d="M1056 835h296v-26" class="arrow"/>
+  </g>
+
+  <g aria-label="Numbered sale flow">
+    <text x="36" y="923" class="section">Placing a sale · versioned checkout</text>
+    <text x="438" y="923" class="small dim">Enabled by billing configuration · both checkout paths are present in source</text>
+
+    <rect x="36" y="943" width="496" height="147" rx="12" class="flow"/>
+    <circle cx="60" cy="969" r="13" class="num"/><text x="60" y="974" class="num-label">1</text>
+    <text x="82" y="975" class="head">Build the sale</text>
+    <text x="55" y="1003" class="code">src/app/pages/Billing.tsx</text>
+    <text x="55" y="1026">Cashier selects items, customer and payment.</text>
+    <text x="55" y="1048">The UI requests a quote and displays the server breakdown.</text>
+
+    <rect x="572" y="943" width="496" height="147" rx="12" class="flow"/>
+    <circle cx="596" cy="969" r="13" class="num"/><text x="596" y="974" class="num-label">2</text>
+    <text x="618" y="975" class="head">Resolve price and calculate GST</text>
+    <text x="591" y="1003" class="code">POST /api/v2/invoice-quotes · invoice_quote()</text>
+    <text x="591" y="1026"><tspan class="code">prepare_checkout()</tspan> resolves line rates and place of supply.</text>
+    <text x="591" y="1048"><tspan class="code">calculate_invoice()</tspan> applies the pre-tax line discount.</text>
+    <text x="591" y="1070">It totals taxable amounts plus CGST/SGST or IGST.</text>
+
+    <rect x="1108" y="943" width="496" height="147" rx="12" class="flow"/>
+    <circle cx="1132" cy="969" r="13" class="num"/><text x="1132" y="974" class="num-label">3</text>
+    <text x="1154" y="975" class="head">Submit and recheck</text>
+    <text x="1127" y="1003" class="code">POST /api/v2/invoices · submit_invoice()</text>
+    <text x="1127" y="1026"><tspan class="code">handleSaveInvoice()</tspan> sends the quote and idempotency key.</text>
+    <text x="1127" y="1048"><tspan class="code">CheckoutCommit.submit()</tspan> tracks the attempt, recalculates</text>
+    <text x="1127" y="1070">against current inputs, and verifies the quote.</text>
+
+    <rect x="1108" y="1113" width="496" height="151" rx="12" class="flow"/>
+    <circle cx="1132" cy="1139" r="13" class="num"/><text x="1132" y="1144" class="num-label">4</text>
+    <text x="1154" y="1145" class="head">Commit the sale in MongoDB</text>
+    <text x="1127" y="1173" class="code">InvoiceService._do_billing_writes()</text>
+    <text x="1127" y="1196">Allocate the invoice number, save amounts and snapshots,</text>
+    <text x="1127" y="1218">decrement linked stock, and write inventory logs.</text>
+    <text x="1127" y="1240">Mark the attempt committed with the invoice ID.</text>
+
+    <rect x="572" y="1113" width="496" height="151" rx="12" class="flow"/>
+    <circle cx="596" cy="1139" r="13" class="num"/><text x="596" y="1144" class="num-label">5</text>
+    <text x="618" y="1145" class="head">Return the saved invoice</text>
+    <text x="591" y="1173" class="code">CheckoutCommit.submit() → Billing.tsx</text>
+    <text x="591" y="1196">The UI confirms a committed sale and clears the draft.</text>
+    <text x="591" y="1218">A pending result goes through checkout recovery.</text>
+    <text x="591" y="1240">Invoice History can open the saved sale later.</text>
+
+    <rect x="36" y="1113" width="496" height="151" rx="12" class="flow"/>
+    <circle cx="60" cy="1139" r="13" class="num"/><text x="60" y="1144" class="num-label">6</text>
+    <text x="82" y="1145" class="head">Print from the saved invoice</text>
+    <text x="55" y="1173" class="code">printInvoice() → get_invoice_html()</text>
+    <text x="55" y="1196">Load the saved sale, current shop settings and template.</text>
+    <text x="55" y="1218"><tspan class="code">TemplateRenderingService.render_html()</tspan> fills A4 or</text>
+    <text x="55" y="1240">thermal HTML with saved versioned amounts.</text>
+
+    <path d="M532 1016h34M1068 1016h34M1356 1090v17M1108 1188h-34M572 1188h-34" class="flow-line"/>
+  </g>
+  <rect x="36" y="1286" width="1568" height="83" rx="12" class="panel"/>
+  <text x="55" y="1313" class="head">Legacy checkout</text>
+  <text x="55" y="1337"><tspan class="code">Billing.tsx → POST /api/invoices → create_invoice() → InvoiceService.create_invoice()</tspan></text>
+  <text x="55" y="1358" class="small">The browser previews totals; the server recomputes GST from submitted line inputs, verifies totals and saves the sale transactionally. Printing uses the same invoice endpoints.</text>
+  <text x="36" y="1406" class="small dim">Source map · paths are repository-relative · router paths inside the API panel are under backend/modules/</text>
+</svg>

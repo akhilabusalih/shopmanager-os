@@ -2,6 +2,7 @@
 ShopManager OS — Migration DTOs
 """
 
+from decimal import Decimal
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,11 @@ class LegacyInvoiceItem(BaseModel):
     unit: Optional[str] = None
     rate: float
     gst_rate: Optional[float] = None
+    taxable_amt: Decimal | None = None
+    cgst_amt: Decimal | None = None
+    sgst_amt: Decimal | None = None
+    igst_amt: Decimal | None = None
+    total_amt: Decimal | None = None
 
 class LegacyInvoice(BaseModel):
     id: str

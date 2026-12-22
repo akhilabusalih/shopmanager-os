@@ -39,6 +39,7 @@ Financial precision:
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import logging
 import math
 from datetime import datetime, timezone
@@ -47,9 +48,10 @@ from typing import Any, Optional
 from uuid import UUID
 
 from pymongo.errors import PyMongoError
-from pymongo import ReturnDocument
+from pymongo import ReturnDocument, UpdateOne
 
 from backend.monitoring.instrumentation import observe
+from backend.monitoring.events import emit
 from backend.config.database import get_mongo_client
 from backend.config.settings import get_settings
 from backend.modules.invoices.dto import InvoiceCreate, InvoiceResponse
@@ -226,11 +228,9 @@ class InvoiceService:
             fe_val = _decimal(getattr(data, field))
             sv_val = server[field]
             if abs(fe_val - sv_val) > tol:
-                mismatches.append(f"{field}: frontend={fe_val}, server={sv_val}")
+                mismatches.append(field)
         if mismatches:
-            logger.warning(
-                "Invoice GST mismatch (server values used): %s", "; ".join(mismatches)
-            )
+            emit("business", "WARNING", __name__, "billing.legacy_totals_mismatch", count=len(mismatches), reason="server_totals_used")
 
     # ------------------------------------------------------------------
     # Core billing (with transaction retry wrapper)
@@ -359,6 +359,10 @@ class InvoiceService:
         prefix: str,
         reset_policy: str,
         session: Any,
+        *,
+        calculation=None,
+        invoice_settings: dict | None = None,
+        checkout_attempt_id: str | None = None,
     ) -> InvoiceDoc:
         """
         The actual write operations executed inside (or outside) a transaction:
@@ -366,8 +370,12 @@ class InvoiceService:
           2. Insert invoice document.
           3. For each linked product: decrement stock, insert InventoryLog.
         """
-        # 1. Allocate invoice number
-        invoice_settings = (await self.settings_repo.get_settings() or {}).get("invoice", {})
+        # Versioned checkout validates its snapshot and stock before taking the shared counter.
+        stock_changes = await self._update_versioned_stock(items_with_gst, cached_products, session) if calculation is not None else {}
+
+        # Allocate the invoice number in the same transaction as the stock changes.
+        if invoice_settings is None:
+            invoice_settings = (await self.settings_repo.get_settings() or {}).get("invoice", {})
         invoice_no = await next_invoice_number(
             db=self.db,
             prefix=prefix,
@@ -397,6 +405,11 @@ class InvoiceService:
             customer_gstin=data.customer_gstin,
             customer_state=data.customer_state,
             customer_state_code=data.customer_state_code,
+            buyer_state_code=data.buyer_state_code or (data.customer_state_code if calculation is None else None),
+            signatory_name=data.signatory_name,
+            transportation_mode=data.transportation_mode or None,
+            vehicle_number=data.vehicle_number or None,
+            supply_datetime=data.supply_datetime,
             subtotal=server_totals["subtotal"],
             cgst=server_totals["cgst"],
             sgst=server_totals["sgst"],
@@ -404,6 +417,8 @@ class InvoiceService:
             total=server_totals["total"],
             payment_method=data.payment_method,
             items=items_with_gst,
+            calculation=calculation,
+            checkout_attempt_id=checkout_attempt_id,
         )
 
         # 4. Insert invoice
@@ -414,7 +429,7 @@ class InvoiceService:
         col_inv_logs = self.db["inventory_logs"]
         inv_log_docs = []
 
-        for item in items_with_gst:
+        for item in items_with_gst if calculation is None else ():
             if not item.product_id:
                 continue
 
@@ -450,6 +465,12 @@ class InvoiceService:
             )
             inv_log_docs.append(log.to_mongo())
 
+        for product_id, (before, quantity) in stock_changes.items():
+            inv_log_docs.append(InventoryLogDoc(
+                product_id=product_id, invoice_id=invoice.id, change_type="INVOICE_CREATED", qty_before=before,
+                qty_change=-quantity, qty_after=before - quantity, note=f"Created on invoice {invoice.invoice_no}",
+            ).to_mongo())
+
         if inv_log_docs:
             kwargs_logs: dict[str, Any] = {}
             if session is not None:
@@ -457,6 +478,29 @@ class InvoiceService:
             await col_inv_logs.insert_many(inv_log_docs, **kwargs_logs)
 
         return invoice
+
+    async def _update_versioned_stock(self, items: list[InvoiceItemDoc], products: dict, session: Any) -> dict:
+        quantities: Counter[str] = Counter()
+        for item in items:
+            if item.product_id:
+                quantities[item.product_id] += item.qty
+        stock_changes = {}
+        increments = []
+        now = datetime.now(timezone.utc)
+        for product_id, qty in sorted(quantities.items()):
+            product = products.get(product_id)
+            if product is None:
+                raise BadRequestException("A product in this invoice is no longer available.")
+            if product.stock < qty:
+                raise InsufficientStockException(product.name, requested=qty, available=product.stock)
+            increments.append(UpdateOne({"_id": product_id, "stock": product.stock},
+                {"$inc": {"stock": -qty}, "$set": {"updated_at": now}}))
+            stock_changes[product_id] = (product.stock, qty)
+        if increments:
+            result = await self.db["products"].bulk_write(increments, session=session)
+            if result.matched_count != len(increments):
+                raise BadRequestException("Stock changed while saving. Review the items and try again.")
+        return stock_changes
 
     # ------------------------------------------------------------------
     # Paginated list / export
@@ -645,4 +689,4 @@ class InvoiceService:
                 detail=f"Attempted to hard-delete non-cancelled invoice {invoice.invoice_no}",
             )
         await self.db["invoices"].delete_one({"_id": invoice.id})
-        logger.info("Hard-deleted cancelled invoice: %s (id=%s)", invoice.invoice_no, invoice.id)
+        emit("business", "INFO", __name__, "billing.cancelled_invoice_deleted", outcome="completed")
