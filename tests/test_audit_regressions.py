@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
+from backend.config.settings import get_settings
 from uuid import uuid4
 
 import pytest
@@ -77,7 +78,8 @@ async def test_standalone_billing_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_duplicate_product_lines_have_chained_inventory_logs():
+async def test_duplicate_product_lines_have_chained_inventory_logs(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     db = FakeDB()
     product = await _make_product(db, 10)
     request = _make_invoice_create(product.id, 2)
@@ -89,7 +91,8 @@ async def test_duplicate_product_lines_have_chained_inventory_logs():
 
 
 @pytest.mark.asyncio
-async def test_insufficient_stock_at_write_is_rejected():
+async def test_insufficient_stock_at_write_is_rejected(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     db = FakeDB()
     product = await _make_product(db, 10)
     service = InvoiceService(db)
@@ -137,7 +140,6 @@ async def test_wrong_recovery_attempts_are_limited():
 @pytest.mark.asyncio
 async def test_revoked_token_is_rejected_on_business_guard():
     import jwt
-    from backend.config.settings import get_settings
     from fastapi.security import HTTPAuthorizationCredentials
     token = jwt.encode({'sub': 'operator', 'username': 'admin', 'tv': 0, 'exp': 4102444800}, get_settings().SECRET_KEY, algorithm='HS256')
     db = MagicMock()

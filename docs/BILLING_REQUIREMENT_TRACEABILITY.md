@@ -1,8 +1,10 @@
 # Billing & Pricing requirement traceability
 
+Paths under `test-results/` identify local verification artifacts. Those files are generated outside the tracked source tree.
+
 The evidence below distinguishes the integrated ShopManager application running with disposable fixtures from the operational installation. The local operational startup resolves to the sparse `shopmanager` database. The additional records expected by the shop have not been located. That remains a deployment blocker. [Database investigation](SHOPMANAGER_DATABASE_VERIFICATION.md)
 
-The build and type check passed. The latest verification passed 119 backend tests, 19 frontend tests, and six browser scenarios. The standalone preparation scenario confirmed a saved browser-tab draft survived reload, a 430-pixel layout fit horizontally, live draft writes were rejected, and the fixture’s pricing, catalog, invoices and inventory stayed empty. The replica-set run covered owner approval, the default profile at checkout, finalized invoice totals, stock, reports, backup restoration, and policy persistence and recovery after restart. [Preparation comparison](../test-results/billing-delivery-evidence/sample-calculation.png) · [Mobile preparation](../test-results/billing-delivery-evidence/preparation-mobile.png) · [Owner sandbox](../test-results/billing-delivery-evidence/owner-calculation.png)
+The build and type check passed. The latest verification passed 119 backend tests, 19 frontend tests, and six browser scenarios. The standalone preparation scenario confirmed a saved browser-tab draft survived reload, a 430-pixel layout fit horizontally, live draft writes were rejected, and the fixture’s pricing, catalog, invoices and inventory stayed empty. The replica-set run covered owner approval, the default profile at checkout, finalized invoice totals, stock, reports, backup restoration, and policy persistence and recovery after restart. Preparation comparison (local artifact `test-results/billing-delivery-evidence/sample-calculation.png`) · Mobile preparation (local artifact `test-results/billing-delivery-evidence/preparation-mobile.png`) · Owner sandbox (local artifact `test-results/billing-delivery-evidence/owner-calculation.png`)
 
 | Requirement | Delivery status | Frontend, API, data dependency and evidence |
 | --- | --- | --- |

@@ -139,6 +139,9 @@ class BackupService:
                         identifier: CHECKOUT_MODELS[name].model_validate({k: v for k, v in row.items() if k != "_id"})
                         for identifier, row in zip(identifiers, rows)
                     }
+            codes = [product.code for product in loaded["products"].values() if product.code is not None]
+            if len(set(codes)) != len(codes):
+                raise ValueError("Duplicate product codes")
             numbers = [row["invoice_no"] for row in invoices]
             if len(set(numbers)) != len(numbers):
                 raise ValueError("Duplicate invoice numbers")

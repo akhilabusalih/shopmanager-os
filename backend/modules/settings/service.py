@@ -49,11 +49,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "invoice": {
         "prefix": "INV",
         "startingNumber": 1,
-        "terms": (
-            "1. Goods once sold will not be taken back or exchanged.\n"
-            "2. Interest @18% p.a. will be charged if payment is delayed beyond due date.\n"
-            "3. Subject to local jurisdiction only."
-        ),
+        "terms": "Goods once sold will not be taken back or exchanged.",
         "signatureText": "Authorized Signatory",
         "bankName": "",
         "accountNumber": "",

@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
+import { enterCatalogItem } from './billing-cart-fixture';
+
 const demo = process.env.STARTUP_BASE_URL === 'http://127.0.0.1:5180';
 
 test('five-line cashier input coalesces and renders quotes on a shaped browser connection', async ({ page, context, browser }) => {
@@ -16,21 +18,17 @@ test('five-line cashier input coalesces and renders quotes on a shaped browser c
   await expect(page.getByLabel('Pricing profile')).toBeVisible();
   await page.getByRole('button', { name: 'Walk-In', exact: true }).press('Enter');
   await page.getByPlaceholder('Walk-in customer name').fill('Responsiveness fixture');
-  for (let line = 1; line <= 5; line++) {
-    if (line > 1) await page.getByRole('button', { name: 'Add Row' }).click();
-    await page.getByPlaceholder('Product / Service description').last().focus();
-    const search = page.getByPlaceholder(/Search by name or HSN/);
-    await search.fill('Staging tea');
-    await search.press('Enter');
-    await expect(page.getByRole('spinbutton', { name: `Quantity for line ${line}` })).toBeFocused();
-  }
+  for (let line = 1; line <= 5; line++) await enterCatalogItem(page, 'Staging tea');
   const save = page.getByRole('button', { name: 'Save Invoice', exact: true });
   await expect(save).toBeEnabled();
-  const quantity = page.getByRole('spinbutton', { name: 'Quantity for line 5' });
+  const openLastEditor = () => page.getByRole('button', { name: 'Edit Staging tea', exact: true }).last().click();
+  await openLastEditor();
+  const quantity = page.getByRole('spinbutton', { name: 'Quantity', exact: true });
+  const update = page.getByRole('button', { name: 'Update Item', exact: true });
   const timing = await page.evaluateHandle(() => {
     const state = { paintMs: [] as number[], lastInput: 0 };
     document.addEventListener('input', event => {
-      if (!(event.target instanceof HTMLInputElement) || event.target.getAttribute('aria-label') !== 'Quantity for line 5') return;
+      if (!(event.target instanceof HTMLInputElement) || event.target.getAttribute('aria-label') !== 'Quantity') return;
       const at = performance.now();
       state.lastInput = at;
       requestAnimationFrame(() => requestAnimationFrame(() => state.paintMs.push(performance.now() - at)));
@@ -49,6 +47,8 @@ test('five-line cashier input coalesces and renders quotes on a shaped browser c
       await new Promise(resolve => window.setTimeout(resolve, 40));
     }
   });
+  expect(quoteRequests).toBe(0);
+  await update.click();
   await expect(page.getByText('₹1,770.00', { exact: true }).first()).toBeVisible();
   expect(quoteRequests).toBe(1);
   const burstPaint = await timing.evaluate(state => state.paintMs);
@@ -59,8 +59,10 @@ test('five-line cashier input coalesces and renders quotes on a shaped browser c
   ] });
   const shapedMs: number[] = [];
   for (let value = 12; value < 32; value++) {
+    await openLastEditor();
     const response = page.waitForResponse(reply => reply.url().endsWith('/api/v2/invoice-quotes'));
     await quantity.fill(String(value));
+    await update.click();
     const quote = await response;
     expect(quote.ok()).toBe(true);
     const total = Number((await quote.json()).breakdown.total).toLocaleString('en-IN', { style: 'currency', currency: 'INR' });
@@ -76,9 +78,11 @@ test('five-line cashier input coalesces and renders quotes on a shaped browser c
   expect(result.browserPaintProxy.p95).toBeLessThanOrEqual(50);
   expect(result.shapedBrowser.p95).toBeLessThanOrEqual(500);
   await page.route('**/api/v2/invoice-quotes', route => route.abort('internetdisconnected'));
+  await openLastEditor();
   await quantity.fill('34');
+  await update.click();
   await expect(page.getByRole('button', { name: 'Refresh quote', exact: true })).toBeVisible();
-  await expect(quantity).toHaveValue('34');
+  await expect(page.getByRole('row', { name: /Staging tea.*34/ })).toBeVisible();
   await expect(save).toBeDisabled();
   await page.unroute('**/api/v2/invoice-quotes');
   await page.getByRole('button', { name: 'Refresh quote', exact: true }).press('Enter');

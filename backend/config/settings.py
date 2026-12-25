@@ -28,7 +28,7 @@ Notes:
 from functools import lru_cache
 from pathlib import Path
 from typing import List
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     MAINTENANCE_MODE: bool = False
     BILLING_STAGING_ENABLED: bool = False
     BILLING_PRODUCTION_ENABLED: bool = False
+    STOCK_TRACKING_ENABLED: bool = False
+    CRAFTMYPDF_API_KEY: SecretStr | None = None
+    CRAFTMYPDF_TEMPLATE_ID: str = "5cc77b231c1878f8"
+    CRAFTMYPDF_LIVE_A4: bool = False
 
     @property
     def billing_enabled(self) -> bool:

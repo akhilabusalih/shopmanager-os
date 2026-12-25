@@ -59,6 +59,12 @@ class InvoiceCreate(InvoiceTransport):
     items: list[InvoiceItemCreate] = Field(..., min_length=1)
 
 
+class InvoicePreviewInput(InvoiceCreate):
+    subtotal: float = 0
+    total: float = 0
+    items: list[InvoiceItemCreate] = Field(default_factory=list, max_length=500)
+
+
 # =============================================================================
 # Response Schemas (Backend → Frontend)
 # =============================================================================

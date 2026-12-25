@@ -22,10 +22,13 @@ class SessionDatabase:
         return SessionCollection(self.db[name], self.session)
 
 
-async def run_transaction(db, callback):
+async def run_transaction(
+    db, callback, *,
+    unavailable_message="This operation requires MongoDB replica set rs0. No data was changed.",
+):
     hello = await db.client.admin.command('hello')
     if not hello.get('setName'):
-        raise BadRequestException('This operation requires MongoDB replica set rs0. No data was changed.')
+        raise BadRequestException(unavailable_message)
     async with db.client.start_session() as session:
         async def execute(active_session):
             return await callback(SessionDatabase(db, active_session))

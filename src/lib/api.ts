@@ -21,8 +21,8 @@ export function isApiConnectionError(err: unknown): boolean {
   return err instanceof ApiError && err.isConnectionError;
 }
 
-export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any; timeoutMs?: number; operation?: string } = {}) {
-  const {timeoutMs, operation = operationId(), ...requestOptions} = options;
+export async function fetchApi(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any; timeoutMs?: number; operation?: string; responseType?: "blob" } = {}) {
+  const {timeoutMs, operation = operationId(), responseType, ...requestOptions} = options;
   const controller = timeoutMs ? new AbortController() : null;
   const abort = () => controller?.abort();
   if (options.signal?.aborted) abort();
@@ -30,7 +30,7 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   const timer = timeoutMs ? setTimeout(abort, timeoutMs) : null;
   const started = performance.now();
   try {
-    return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal}, operation);
+    return await performRequest(endpoint, {...requestOptions, signal: controller?.signal || options.signal}, operation, responseType);
   } catch (error) {
     const timedOut = controller?.signal.aborted && !options.signal?.aborted;
     if (timedOut || !(error instanceof ApiError)) reportEvent("frontend.request_failed", {
@@ -50,7 +50,7 @@ export async function fetchApi(endpoint: string, options: Omit<RequestInit, "bod
   }
 }
 
-async function performRequest(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any }, operation?: string) {
+async function performRequest(endpoint: string, options: Omit<RequestInit, "body"> & { body?: any }, operation?: string, responseType?: "blob") {
   const token = localStorage.getItem("shopmanager_token");
 
   const headers = new Headers(options.headers || {});
@@ -104,7 +104,7 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
     try {
       errorData = JSON.parse(raw);
       const detail = errorData.error || errorData.detail || errorData.message;
-      if (!isProxyDown && detail) errorMessage = typeof detail === "string" ? detail : Array.isArray(detail)
+      if (detail && (!isProxyDown || responseType === "blob")) errorMessage = typeof detail === "string" ? detail : Array.isArray(detail)
         ? detail.map((e: any) => `${(e.loc || []).join(".")}: ${e.msg}`).join("; ") : JSON.stringify(detail);
     } catch {
       if (!isProxyDown && raw) errorMessage = raw;
@@ -127,6 +127,7 @@ async function performRequest(endpoint: string, options: Omit<RequestInit, "body
     return null;
   }
 
+  if (responseType === "blob") return response.blob();
   const result = await response.json();
   if (["/settings", "/auth/bootstrap"].includes(endpoint) && result?.settings && token === localStorage.getItem("shopmanager_token")) {
     localStorage.setItem("shopmanager_settings", JSON.stringify(result.settings));
@@ -149,18 +150,90 @@ export async function allInvoices() {
 }
 
 export async function printInvoice(id: string, output = "a4", operation = operationId()) {
+  const query = new URLSearchParams({template_type: output});
+  const signal = AbortSignal.timeout(25000);
   let request: string | undefined;
-  let reason = "response";
-  let frame: HTMLIFrameElement | undefined;
-  const signal = AbortSignal.timeout(15000);
+  let document: Blob;
   try {
     const headers = new Headers({Authorization: `Bearer ${localStorage.getItem("shopmanager_token") || ""}`});
     if (operation) headers.set("X-Shop-Operation-ID", operation);
-    const response = await fetch(`/api/invoices/${encodeURIComponent(id)}/html?${new URLSearchParams({template_type: output})}`, {headers, signal});
+    const response = await fetch(`/api/invoices/${encodeURIComponent(id)}/html?${query}`, {headers, signal});
     request = response.headers.get("X-Request-ID") || undefined;
-    if (!response.ok) throw new Error("Print response failed");
-    const html = await response.text();
-    reason = "render";
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      const detail = error?.error || error?.detail || error?.message;
+      throw new ApiError(response.status, typeof detail === "string" ? detail : "Could not load the saved invoice");
+    }
+    document = await response.blob();
+  } catch (error) {
+    const reason = signal.aborted ? "timeout" : "response";
+    reportEvent("frontend.print_failed", {stage:"invoice", reason, operation, request});
+    if (error instanceof ApiError) throw error;
+    throw new Error(signal.aborted ? "The print request timed out" : "Could not load the saved invoice");
+  }
+  await printInvoiceDocument(document, {signal, operation, request});
+}
+
+export async function printInvoiceDocument(document: Blob, { draft = false, operation = operationId(), signal, request }:
+  { draft?: boolean; operation?: string; signal?: AbortSignal; request?: string } = {}) {
+  if (document.type === "application/pdf") {
+    try {
+      openPrintablePdf(document, draft ? "Print A4 draft" : "Print A4 invoice");
+    } catch {
+      reportEvent("frontend.print_failed", {stage:"invoice", reason:"invocation", operation, request});
+      throw new Error("Could not open the printable PDF");
+    }
+    reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
+    return;
+  }
+  const html = document.type === "application/json" ? (await document.text().then(JSON.parse)).html : await document.text();
+  if (typeof html !== "string" || !html.trim()) throw new Error("The invoice renderer returned an empty document.");
+  await printInvoiceHtml(html, { draft, operation, signal, request });
+}
+
+function openPrintablePdf(pdf: Blob, title: string) {
+  const url = URL.createObjectURL(pdf);
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", title);
+  dialog.style.cssText = "position:fixed;inset:0;margin:auto;width:min(94vw,950px);max-height:94dvh;padding:16px;border:1px solid #cbd5e1;border-radius:12px;background:white";
+  const controls = document.createElement("div");
+  controls.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px";
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.textContent = "Open PDF in a new tab";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "Close";
+  close.onclick = () => dialog.close();
+  controls.append(heading, link, close);
+  const viewer = document.createElement("iframe");
+  viewer.title = title;
+  viewer.src = url;
+  viewer.style.cssText = "display:block;width:100%;height:75dvh;border:0;background:#f1f5f9";
+  dialog.append(controls, viewer);
+  const cleanup = () => {
+    dialog.remove();
+    URL.revokeObjectURL(url);
+  };
+  dialog.addEventListener("close", cleanup, {once: true});
+  document.body.append(dialog);
+  try {
+    dialog.showModal();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+export async function printInvoiceHtml(html: string, { signal = AbortSignal.timeout(15000), operation = operationId(),
+  request, draft = false }: { signal?: AbortSignal; operation?: string; request?: string; draft?: boolean } = {}) {
+  let reason = "render";
+  let frame: HTMLIFrameElement | undefined;
+  try {
     const invoiceFrame = document.createElement("iframe");
     frame = invoiceFrame;
     invoiceFrame.style.cssText = "position:fixed;width:0;height:0;border:0";
@@ -183,6 +256,16 @@ export async function printInvoice(id: string, output = "a4", operation = operat
     reason = "invocation";
     const printWindow = invoiceFrame.contentWindow;
     if (!printWindow) throw new Error("Print window is unavailable");
+    if (draft) {
+      const document = invoiceFrame.contentDocument;
+      if (!document?.body) throw new Error("Draft document is unavailable");
+      const notice = document.createElement("div");
+      notice.textContent = "DRAFT — NOT A TAX INVOICE";
+      notice.style.cssText = "display:block!important;position:relative!important;visibility:visible!important;opacity:1!important;"
+        + "padding:6px!important;margin:0 0 8px!important;color:#000!important;background:#fff!important;"
+        + "border:1px solid #000!important;font:bold 12px sans-serif!important;text-align:center!important;";
+      document.body.prepend(notice);
+    }
     printWindow.focus();
     const remove = () => {
       clearTimeout(cleanup);
@@ -200,8 +283,7 @@ export async function printInvoice(id: string, output = "a4", operation = operat
     frame?.remove();
     if (signal.aborted && reason !== "invocation") reason = "timeout";
     reportEvent("frontend.print_failed", {stage:"invoice", reason, operation, request});
-    throw new Error(reason === "response" ? "Could not load the saved invoice" :
-      reason === "timeout" ? "The print request timed out" : "Could not open the browser print dialog");
+    throw new Error(reason === "timeout" ? "The print request timed out" : "Could not open the browser print dialog");
   }
   reportEvent("frontend.print", {stage:"invoice", outcome:"requested", operation, request});
 }

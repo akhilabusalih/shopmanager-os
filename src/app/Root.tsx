@@ -3,8 +3,6 @@ import { Outlet, useLocation, Navigate, useNavigate } from "react-router";
 import { Toaster } from "sonner";
 import { AlertTriangle, RefreshCw, ServerOff } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
-import { Navbar } from "./components/Navbar";
-import { CommandPalette } from "./components/CommandPalette";
 import { hideStartup, recordStartupPhase } from "../lib/startup";
 import { StartupScreen } from "./components/StartupScreen";
 
@@ -20,30 +18,12 @@ export function Root() {
   const isOnboarding = location.pathname === "/onboarding";
   const isLock = location.pathname === "/lock";
   
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
   const [isInitializing, setIsInitializing] = useState(true);
   const auth = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const isAuthenticated = auth.status === "authenticated";
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
   const [retrying, setRetrying] = useState(false);
   const [startupError, setStartupError] = useState("");
-
-  // Ctrl+K / Cmd+K to open command palette
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
-        e.preventDefault();
-        setCommandPaletteOpen(true);
-      }
-      if (e.key === "Escape") {
-        setCommandPaletteOpen(false);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   // Auth & Setup Initialization
   const initialize = useCallback(async (isRetry = false) => {
@@ -154,26 +134,10 @@ export function Root() {
 
   return (
     <div className="h-screen bg-slate-50 flex overflow-hidden">
-      {/* Persistent Sidebar */}
       <Sidebar />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Top Navbar */}
-        <Navbar onSearchClick={openCommandPalette} />
-
-        {/* Page Content */}
-        <main className="flex-1 overflow-y-auto">
-          <Outlet />
-        </main>
-      </div>
-
-      {/* Command Palette */}
-      <CommandPalette
-        isOpen={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-      />
-
+      <main className="min-w-0 flex-1 overflow-auto">
+        <Outlet />
+      </main>
       <Toaster position="top-right" richColors closeButton />
     </div>
   );

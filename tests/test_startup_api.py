@@ -125,7 +125,7 @@ async def test_dashboard_preserves_paid_metrics_and_returns_bounded_projected_da
     assert body['today']['total_revenue'] == 9*1180
     assert body['all_time']['total_invoices'] == 10
     assert body['all_time']['customer_count'] == 2
-    assert body['low_stock_count'] == 2
+    assert body['low_stock_count'] == 0
     assert len(body['recent_invoices']) == 8
     assert all('items' not in invoice for invoice in body['recent_invoices'])
     assert 'products' not in body
@@ -134,7 +134,7 @@ async def test_dashboard_preserves_paid_metrics_and_returns_bounded_projected_da
 @pytest.mark.asyncio
 async def test_independent_dashboard_queries_start_together():
     service = AnalyticsService(MagicMock())
-    barrier = asyncio.Barrier(4)
+    barrier = asyncio.Barrier(3)
     summary = AnalyticsSummaryResponse(total_revenue=0,total_invoices=0,customer_count=2,average_invoice_value=0,total_gst_collected=0)
     async def wait_and_return(value):
         await barrier.wait()
@@ -142,7 +142,7 @@ async def test_independent_dashboard_queries_start_together():
     async def get_summary(*args):
         return await wait_and_return(summary)
     service.get_summary = get_summary
-    async def low(*args): return await wait_and_return(0)
+    async def low(*args): pytest.fail("Dashboard queried stock in catalog-only mode")
     async def recent(*args): return await wait_and_return([])
     service.repository.count_customers = AsyncMock(return_value=2)
     service.repository.count_low_stock = low

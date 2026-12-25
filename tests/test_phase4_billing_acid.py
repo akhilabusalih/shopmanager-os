@@ -45,6 +45,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.config.settings import get_settings
 from backend.modules.invoices.dto import InvoiceCreate, InvoiceItemCreate, InvoiceResponse
 from backend.modules.invoices.models import InvoiceDoc, InvoiceItemDoc, InventoryLogDoc
 from backend.modules.invoices.service import InvoiceService, _decimal
@@ -329,7 +330,8 @@ async def billing_context(db):
 
 
 @pytest.mark.asyncio
-async def test_billing_creates_invoice_and_deducts_stock():
+async def test_billing_creates_invoice_and_deducts_stock(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     db = FakeDB()
     product = await _make_product(db, stock=10)
 
@@ -360,7 +362,8 @@ async def test_billing_creates_invoice_and_deducts_stock():
 
 
 @pytest.mark.asyncio
-async def test_billing_raises_on_insufficient_stock():
+async def test_billing_raises_on_insufficient_stock(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     db = FakeDB()
     product = await _make_product(db, stock=1)  # Only 1 in stock
 
@@ -383,7 +386,8 @@ async def test_billing_raises_on_insufficient_stock():
 
 
 @pytest.mark.asyncio
-async def test_cancel_restores_stock_and_logs():
+async def test_cancel_restores_stock_and_logs(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     db = FakeDB()
     product = await _make_product(db, stock=10)
 
@@ -557,7 +561,8 @@ async def test_concurrent_invoice_numbering_no_duplicates():
 
 
 @pytest.mark.asyncio
-async def test_replica_set_transaction_retry_on_transient_error():
+async def test_replica_set_transaction_retry_on_transient_error(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     from pymongo.errors import PyMongoError
 
     db = FakeDB()

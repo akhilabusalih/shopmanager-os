@@ -231,6 +231,10 @@ async def init_db_indexes(db: AsyncDatabase | None = None) -> dict[str, list[str
 
     # 4. products
     products_indexes = [
+        IndexModel(
+            [("code", ASCENDING)], name="uq_products_code", unique=True,
+            partialFilterExpression={"code": {"$type": "string"}},
+        ),
         IndexModel([("name", ASCENDING)], name="idx_products_name"),
         IndexModel([("hsn", ASCENDING)], name="idx_products_hsn"),
         IndexModel([("stock", ASCENDING)], name="idx_products_stock"),

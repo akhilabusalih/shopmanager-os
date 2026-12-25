@@ -13,7 +13,6 @@ import {
   TrendingUp,
   FileText,
   BarChart3,
-  AlertTriangle,
   Plus,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -59,7 +58,7 @@ const MODULES = [
   {
     id: "products",
     label: "Products",
-    description: "Manage inventory, stock and pricing",
+    description: "Manage the product catalog and pricing",
     icon: Package,
     path: "/products",
     color: "bg-amber-50 text-amber-600 border-amber-100",
@@ -106,7 +105,6 @@ export function Dashboard() {
   const [now, setNow] = useState(new Date());
   const [recentInvoices, setRecentInvoices] = useState<RecentInvoice[]>([]);
   const [stats, setStats] = useState<QuickStat[]>([]);
-  const [lowStockCount, setLowStockCount] = useState(0);
   const [shopData, setShopData] = useState<any>(() => session.getSnapshot().settings || {});
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -131,16 +129,14 @@ export function Dashboard() {
     try {
       const result = await fetchApi("/analytics/dashboard", {signal: controller.signal, timeoutMs: 10000});
       if (!mounted.current || controller.signal.aborted) return;
-      const {today, all_time: all, low_stock_count: low, recent_invoices: invoices} = result;
+      const {today, all_time: all, recent_invoices: invoices} = result;
       setShopData({shop: result.shop});
       setRecentInvoices(invoices.map((inv: any) => ({id: inv.id, invoiceNo: inv.invoice_no,
         customer: inv.customer_name || "Walk-In", date: inv.invoice_date, amount: inv.total, status: inv.status})));
-      setLowStockCount(low);
       setStats([
         {label: "Today's Sales", value: `₹${today.total_revenue.toLocaleString("en-IN")}`, sub: `${today.total_invoices} invoices`, icon: TrendingUp, color: "text-emerald-600"},
         {label: "Total Revenue", value: `₹${all.total_revenue.toLocaleString("en-IN")}`, sub: `${all.total_invoices} invoices total`, icon: Receipt, color: "text-blue-600"},
         {label: "Customers", value: String(all.customer_count), sub: "in database", icon: Users, color: "text-indigo-600"},
-        {label: "Low Stock", value: String(low), sub: low > 0 ? "items need attention" : "All stocked up", icon: AlertTriangle, color: low > 0 ? "text-amber-600" : "text-slate-400"},
       ]);
     } catch (error: any) {
       if (mounted.current && !controller.signal.aborted) setLoadError(error.message || "Unable to load dashboard data.");
@@ -210,7 +206,7 @@ export function Dashboard() {
       )}
 
       {isLoading && <div role="status" className="text-sm text-slate-500 dark:text-slate-400">Loading sales summary and recent invoices…</div>}
-      <div className="grid grid-cols-1 gap-3 empty:hidden @sm:grid-cols-2 @2xl:grid-cols-4" aria-busy={isLoading}>
+      <div className="grid grid-cols-1 gap-3 empty:hidden @sm:grid-cols-2 @2xl:grid-cols-3" aria-busy={isLoading}>
         {isLoading && [0, 1, 2, 3].map(i => (
           <div key={i} aria-hidden="true" className="h-24 rounded-xl border border-slate-200 bg-white shadow-sm motion-safe:animate-pulse" />
         ))}
@@ -352,19 +348,6 @@ export function Dashboard() {
             </div>
           )}
 
-          {lowStockCount > 0 && (
-            <div
-              className="flex cursor-pointer items-center gap-2 border-t border-amber-100 bg-amber-50 px-4 py-3 transition-colors hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:hover:bg-amber-950/70"
-              onClick={() => navigate("/products")}
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Low Stock Alert</p>
-                <p className="text-xs text-amber-700 dark:text-amber-400">{lowStockCount} product{lowStockCount !== 1 ? "s" : ""} need restocking</p>
-              </div>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-            </div>
-          )}
         </section>
       </div>
     </div>

@@ -1,6 +1,16 @@
 # Custom invoice templates
 
-Open **Settings → Invoice Templates**. Each print format has its own active layout, drafts and activation history. An administrator can download a starter file, upload an edited UTF-8 file, preview both GST samples, print a sample, confirm the test, and activate the version. A cashier can preview the active layout and print saved invoices. Billing and both Invoice History reprint buttons use the same saved-invoice HTML route.
+Paths under `test-results/` identify local verification artifacts. Those files are generated outside the tracked source tree.
+
+Open **Settings → Invoice Templates**. Each local print format has its own layout, drafts and activation history. An administrator can download a starter file, upload an edited UTF-8 file, preview both GST samples, print a sample, confirm the test, and activate the version. A cashier can preview the active layout and print saved invoices.
+
+## CraftMyPDF A4
+
+The [local A4 layout sample](invoice-alignment-sample.pdf) illustrates the aligned item columns and split footer using sample details. This PDF is a design reference. Live local rendering is pending integration.
+
+The supplied `5cc77b231c1878f8.template` is a native CraftMyPDF export. Use the corresponding design from **Manage Templates** and its ID. If re-importing the exact export creates a new ID, configure that ID. Set `CRAFTMYPDF_API_KEY` in the backend credential configuration. Use **Preview CraftMyPDF Sample** to check the layout and scan its sample barcode before enabling live output. Set `CRAFTMYPDF_LIVE_A4=true` after approving external processing and restart the backend.
+
+Settings Preview sends synthetic data. Print Draft, checkout printing and Invoice History use the same provider template with the required invoice fields. Draft PDFs carry a **DRAFT – NOT A TAX INVOICE** mark on every page. Save Draft continues to save the draft locally. The browser displays the actual PDF with its print controls. Provider or configuration errors are shown to the operator, and the installed A4 export needs an IGST field to support interstate GST invoices. Thermal receipts use their local layout.
 
 ## File contract
 
@@ -30,4 +40,4 @@ An on-screen or browser-generated print verifies the document layout and saved f
 
 ## Verification in the isolated ShopManager installation
 
-The browser suite uploaded and activated both custom formats, rejected unsuitable templates and cashier changes, and checked that Invoice History requested the active layout for each format. Default restoration and rollback were exercised independently. The backup round trip preserved the exact invoice calculation and payable amount. Both custom formats still rendered after restart. [Browser scenario](../tests/browser/invoice-templates.spec.ts) · [A4 saved invoice](../test-results/invoice-template-evidence/saved-a4.html) · [Thermal saved receipt](../test-results/invoice-template-evidence/saved-thermal.html)
+The browser suite uploaded and activated both custom formats, rejected unsuitable templates and cashier changes, and checked that Invoice History requested the active layout for each format. Default restoration and rollback were exercised independently. The backup round trip preserved the exact invoice calculation and payable amount. Both custom formats still rendered after restart. [Browser scenario](../tests/browser/invoice-templates.spec.ts) · A4 saved invoice (local artifact `test-results/invoice-template-evidence/saved-a4.html`) · Thermal saved receipt (local artifact `test-results/invoice-template-evidence/saved-thermal.html`)

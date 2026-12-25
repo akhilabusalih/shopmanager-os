@@ -26,7 +26,7 @@ The `auth_sessions` TTL index removes state after token expiry; JWT expiry itsel
 
 - Frontend controller/store: `src/lib/session.ts`, `sessionStore.ts`.
 - Route guard and inactivity lock: `src/app/Root.tsx`.
-- Lock, login, setup and sign-out entry points: `LockScreen.tsx`, `Login.tsx`, `Onboarding.tsx`, `PowerDialog.tsx`, `Navbar.tsx`.
+- `LockScreen.tsx`, `Login.tsx`, and `Onboarding.tsx` handle lock, login, and setup. The sidebar opens `PowerDialog.tsx` for locking the session or signing out.
 - HTTP handling: `src/lib/api.ts` distinguishes locked state (423), wrong passcode (403), and ended authentication (401), and ignores stale unauthorized responses for replaced tokens.
 - Backend auth routes/controller/service/DTOs, new `session_repository.py`, auth guard and TTL index in `backend/config/database.py`.
 

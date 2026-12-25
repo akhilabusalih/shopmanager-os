@@ -1,5 +1,7 @@
 # ShopManager OS database verification
 
+Paths under `test-results/` identify local verification artifacts. Those files are generated outside the tracked source tree.
+
 ## Local installation traced on 17 December 2026
 
 | Evidence | Observation |
@@ -21,9 +23,13 @@ The two invoices were created on 28 November 2026 UTC and are Paid and Cancelled
 
 The historical startup and current configuration both point to the local database with the sparse records. There is no verified connection to a different database containing the expected records. Record recovery or migration requires an identifying reference from the operational workflow, such as the address and device used for a known recent invoice, the startup shortcut on that device, or the location of a known ShopManager backup.
 
+## Billing follow-up on 24 December 2026
+
+The configured `localhost:27017/shopmanager` database contains both product codes from the reported Billing screen. A read-only check found 13 products, 13 customers, two invoices, one user, one inventory log and one invoice counter. MongoDB returned a writable standalone topology. Stock tracking is disabled in the workspace configuration. Saving an invoice still requires a replica-set transaction to commit the invoice and its numbering counter together.
+
 ## Backup and isolated restore verification
 
-The Windows cold-copy procedure was rehearsed with the installed MongoDB 8.3.4 binary, standalone topology, and six synthetic collections covering products, customers, invoices, inventory logs, application users, and counters. The cold copy and restored copy matched by file SHA-256 before restore startup. All six collection counts, BSON fingerprints, and index fingerprints matched after restore, including Decimal128 invoice values. The archived copy was unchanged by the rehearsal. [Synthetic verification result](../test-results/shopmanager-backup-restore-proof.json)
+The Windows cold-copy procedure was rehearsed with the installed MongoDB 8.3.4 binary, standalone topology, and six synthetic collections covering products, customers, invoices, inventory logs, application users, and counters. The cold copy and restored copy matched by file SHA-256 before restore startup. All six collection counts, BSON fingerprints, and index fingerprints matched after restore, including Decimal128 invoice values. The archived copy was unchanged by the rehearsal. Synthetic verification result (local artifact `test-results/shopmanager-backup-restore-proof.json`)
 
 For the confirmed operational installation, use the following acceptance procedure during the approved maintenance window:
 
@@ -33,4 +39,4 @@ For the confirmed operational installation, use the following acceptance procedu
 4. Start the recovery copy with the same compatible MongoDB binary on a different loopback port and data path. Verify its process identity and path before connecting any client. Repeat the collection, BSON, index, financial, stock and account reconciliation. Test historical invoice reads and rendering using only the isolated recovery environment. Stop the recovery copy after the checks and retain the original archive untouched.
 5. Before live changes, require a verified restore and record the reconciliation cutoff. If rollback becomes necessary before any post-cutover sale, use the verified recovery point and recheck the cutoff. Once invoices have been issued after cutover, preserve and reconcile those sales before any recovery that could discard them.
 
-Live services, MongoDB settings, application settings, access roles, and business records were left untouched. The rehearsal used synthetic data. The operational backup and its restore remain pending identification of the expected records and approval of the maintenance window.
+The initial rehearsal used synthetic data. During the approved maintenance window on 24 December 2026, a cold backup of the confirmed operational database was taken and verified by matching file hashes. An isolated restore passed collection, BSON, and index checks before the existing Windows MongoDB service was converted to a writable loopback `rs0` replica set. The live collection data, indexes, and invoice counters matched the verified backup. ShopManager's normal MongoDB URI supported a read-only transaction and the existing backend health endpoint returned HTTP 200. No test invoice was issued in production.

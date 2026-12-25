@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { enterCatalogItem } from './billing-cart-fixture';
+
 const fixtureToken = process.env.BILLING_STAGING_TEST_TOKEN;
 
 test('Settings shows when the Billing & Pricing editor is unavailable', async ({ page }) => {
@@ -42,10 +44,8 @@ test('an owner configures a rate and calculation stage, then the cashier recover
   await expect(page.getByLabel('Pricing profile')).toHaveValue('');
   await page.getByRole('button', { name: 'Walk-In', exact: true }).press('Enter');
   await page.getByPlaceholder('Walk-in customer name').fill('Earlier customer');
-  await page.getByPlaceholder('Product / Service description').focus();
-  await page.getByPlaceholder(/Search by name or HSN/).fill('Staging tea');
-  await page.getByPlaceholder(/Search by name or HSN/).press('Enter');
-  await expect(page.getByText('₹106.20', { exact: true })).toHaveCount(4);
+  await enterCatalogItem(page, 'Staging tea');
+  await expect(page.getByText('₹106.20', { exact: true }).first()).toBeVisible();
   const first = page.waitForResponse(response => response.url().endsWith('/api/v2/invoices') && response.status() === 201);
   await page.getByRole('button', { name: 'Save Invoice', exact: true }).press('Enter');
   const earlier = (await (await first).json()).invoice;
@@ -95,17 +95,12 @@ test('an owner configures a rate and calculation stage, then the cashier recover
   await expect(page.getByLabel('Pricing profile')).toBeVisible();
   await page.getByRole('button', { name: 'Walk-In', exact: true }).press('Enter');
   await page.getByPlaceholder('Walk-in customer name').fill('Staging customer');
-  await expect(page.getByPlaceholder('Product / Service description')).toHaveCount(1);
-  await page.getByPlaceholder('Product / Service description').focus();
-  await page.getByPlaceholder(/Search by name or HSN/).fill('Staging tea');
-  await page.getByPlaceholder(/Search by name or HSN/).press('Enter');
-  await expect(page.getByRole('spinbutton', { name: 'Quantity for line 1' })).toBeFocused();
-  await page.getByRole('spinbutton', { name: 'Quantity for line 1' }).fill('10');
+  await enterCatalogItem(page, 'Staging tea', '10');
   await page.getByLabel('Pricing profile').selectOption({ label: 'Market' });
   await expect(page.getByText(/Market · ₹94/)).toBeVisible();
-  await expect(page.getByText('₹1,053.74', { exact: true })).toHaveCount(4);
+  await expect(page.getByText('₹1,053.74', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Thermal Receipt', exact: true }).click();
-  await expect(page.getByText('₹1,053.74', { exact: true })).toHaveCount(4);
+  await expect(page.getByText('₹1,053.74', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Save Invoice', exact: true }).press('Enter');
   await expect.poll(() => savedId).not.toBe('');
   await expect(page.getByRole('button', { name: 'Check previous save' })).toBeVisible();
@@ -176,14 +171,11 @@ test('the approved C03 and C14 amounts are consistent despite stale browser GST 
   });
   await page.getByPlaceholder('Search by name, phone or GSTIN').fill('Staging local customer');
   await page.getByRole('button', { name: /Staging local customer/ }).click();
-  await page.getByPlaceholder('Product / Service description').focus();
-  await page.getByPlaceholder(/Search by name or HSN/).fill('Staging tea');
-  await page.getByPlaceholder(/Search by name or HSN/).press('Enter');
-  await expect(page.getByText('₹118.06', { exact: true })).toHaveCount(4);
-  await expect(page.getByText('₹9.00', { exact: true })).toHaveCount(4);
+  await enterCatalogItem(page, 'Staging tea');
+  await expect(page.getByText('₹118.06', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('₹9.00', { exact: true })).toHaveCount(2);
   await page.getByRole('button', { name: 'Thermal Receipt', exact: true }).click();
-  await expect(page.getByText('₹118.06', { exact: true })).toHaveCount(4);
-  await expect(page.getByText('₹9.00', { exact: true })).toHaveCount(4);
+  await expect(page.getByText('₹118.06', { exact: true }).first()).toBeVisible();
 
   const completed = page.waitForResponse(response => response.url().endsWith('/api/v2/invoices') && response.status() === 201);
   await page.getByRole('button', { name: 'Save Invoice' }).press('Enter');

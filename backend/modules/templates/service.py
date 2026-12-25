@@ -6,7 +6,8 @@ from typing import Any, Sequence
 from uuid import UUID
 
 from backend.monitoring.instrumentation import observe
-from backend.modules.templates.default_templates import A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE
+from backend.modules.templates.a4_design import A4_DESIGN
+from backend.modules.templates.default_templates import THERMAL_DEFAULT_TEMPLATE
 from backend.modules.templates.models import InvoiceTemplate
 from backend.modules.templates.repository import InvoiceTemplateRepository
 from backend.modules.templates.versions import TemplateVersions, render_version
@@ -29,7 +30,7 @@ class InvoiceTemplateService:
             a4_template = InvoiceTemplate(
                 name="Standard A4 GST Invoice",
                 template_type="a4",
-                content=A4_DEFAULT_TEMPLATE,
+                content=A4_DESIGN,
                 is_default=True
             )
             await self.repository.create(a4_template)

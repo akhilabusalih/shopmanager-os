@@ -23,7 +23,7 @@ The dashboard also staggered entrance animations across its statistics, module t
 
 ## Layout and rendering
 
-The dashboard now renders in the same `Outlet` as the other authenticated modules, with the existing sidebar, header, search, power dialog, and toast host around it. The root retains the shell's component positions during internal navigation. The navbar receives a stable search callback, so its memoization can skip rendering it for location-only updates. The sidebar tracks the active route, exposes it through `aria-current`, and applies the selected styles immediately. Its inactive hover overlay still fades in.
+The dashboard renders in the same `Outlet` as the other authenticated modules. The shared shell contains the sidebar, the page content, and the toast host. Page content starts at the top of the workspace, and each module provides its own search where needed. The Power button sits above Settings in the sidebar and opens the lock and shutdown dialog. The sidebar tracks the active route and exposes it through `aria-current`.
 
 The dashboard puts the shop name, greeting, date, owner initial, and New Invoice action at the top of its content area. Summary cards sit above module cards and quick actions. Recent Invoices and the stock warning sit alongside those sections at wide content widths and stack below them as the shared workspace narrows. Cards, labels, and controls use the slate surfaces, blue actions, spacing, and type of the other modules. Dashboard tiles render directly with CSS hover feedback. Dashboard text and alerts have light and dark palette variants. Loading retains the existing inline messages and skeletons, and Retry continues to use the existing dashboard request.
 
@@ -32,12 +32,11 @@ The dashboard puts the shop name, greeting, date, owner initial, and New Invoice
 | Change | File | Purpose |
 | --- | --- | --- |
 | Modified | `src/app/Root.tsx` | Uses the existing protected shell for the dashboard as well as the other modules. |
-| Modified | `src/app/components/Navbar.tsx` | Memoizes the persistent header and adapts the search field to the available width. |
-| Modified | `src/app/components/Sidebar.tsx` | Applies active styles immediately and exposes the active route to assistive technology. |
+| Modified | `src/app/components/Sidebar.tsx` | Hosts the Power control and exposes the active route to assistive technology. |
 | Modified | `src/app/pages/Dashboard.tsx` | Places the original dashboard content and actions within the shared workspace. |
-| Added | `tests/browser/dashboard-layout.spec.ts` | Checks shell identity, sidebar width, active navigation, search, power, invoice and stock details, and dashboard actions. |
+| Added | `tests/browser/dashboard-layout.spec.ts` | Checks the headerless shell, sidebar width, active navigation, power, invoice and stock details, and dashboard actions. |
 | Added | `docs/DASHBOARD_LAYOUT.md` | Records the original inventory, architecture, and verification. |
-| Removed | — | — |
+| Removed | `Navbar.tsx`, `CommandPalette.tsx` | Removes the shared header and global search shortcut. |
 
 ## Navigation measurements
 

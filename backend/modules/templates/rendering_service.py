@@ -8,9 +8,9 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from backend.monitoring.events import emit
 from backend.modules.invoices.models import Invoice, LINE_AMOUNTS
 from backend.modules.billing.money_words import inr_words
-from backend.modules.templates.default_templates import A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE
+from backend.modules.templates.default_templates import THERMAL_DEFAULT_TEMPLATE
 from backend.modules.templates.models import InvoiceTemplate
-from backend.modules.templates.a4_design import A4_DESIGN, render_a4_design
+from backend.modules.templates.a4_design import is_builtin_a4, render_a4_design
 from backend.modules.templates.custom import render_custom
 from backend.shared.exceptions.app_exceptions import ValidationException
 
@@ -36,7 +36,7 @@ class TemplateRenderingService:
         """
         if template.managed is True:
             return render_custom(template.content, invoice, settings, template.template_type, validate_fields=validate_fields)
-        if template.template_type == "a4" and template.content in (A4_DEFAULT_TEMPLATE, A4_DESIGN):
+        if template.template_type == "a4" and is_builtin_a4(template.content):
             return render_a4_design(invoice, settings)
         # Existing installations may still contain the original shipped templates.
         # Supply their flat aliases while all new templates use the canonical schema.
@@ -68,7 +68,7 @@ class TemplateRenderingService:
             }
             compatible_legacy = (legacy_amount in content and '<div class="totals">' in content
                                  and all(f"invoice.{field}" in content for field in ("subtotal", "cgst", "sgst", "total")))
-            if content in (A4_DEFAULT_TEMPLATE, THERMAL_DEFAULT_TEMPLATE) or compatible_legacy:
+            if content == THERMAL_DEFAULT_TEMPLATE or compatible_legacy:
                 if template.template_type == "a4":
                     content = content.replace('<th>Amount</th>', '<th>Taxable</th><th>Amount</th>')
                     content = content.replace('<td>₹{{ "%.2f"|format(item.qty * item.rate) }}</td>',

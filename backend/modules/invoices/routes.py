@@ -13,7 +13,7 @@ from typing import Annotated, Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from backend.config.database import get_db
 from backend.config.settings import get_settings
@@ -105,17 +105,22 @@ async def get_invoice_html(
     invoice_id: UUID,
     db: Annotated[Any, Depends(get_db)],
     template_type: TemplateKind = Query("a4", description="a4 or thermal"),
-) -> HTMLResponse:
+) -> Response:
+    from backend.config.settings import get_settings
     from backend.modules.invoices.service import InvoiceService
     from backend.modules.settings.service import SettingsService
     from backend.modules.templates.service import InvoiceTemplateService
     from backend.modules.templates.rendering_service import TemplateRenderingService
+    from backend.modules.templates.craftmypdf import render_a4_invoice
 
     inv_service = InvoiceService(db)
     invoice = await inv_service.get_invoice(str(invoice_id))
 
     settings_service = SettingsService(db)
     settings = (await settings_service.get_settings()).settings
+    runtime = get_settings()
+    if template_type == "a4" and runtime.CRAFTMYPDF_LIVE_A4:
+        return await render_a4_invoice(runtime, invoice, settings)
 
     template_service = InvoiceTemplateService(db)
     template = await template_service.get_default_template(template_type)

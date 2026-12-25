@@ -71,12 +71,12 @@ async def billing_status(db: Database, actor: Actor, readiness: bool = False):
         issues.append("policy_missing")
     elif pricing is None or calculation is None:
         issues.append("policy_incomplete")
-    if readiness or (enabled and active):
-        hello = await db.command("hello")
-        if not hello.get("setName"):
-            issues.append("replica_set_required")
-        elif not hello.get("isWritablePrimary"):
-            issues.append("primary_required")
+    hello = await db.command("hello")
+    if not hello.get("setName"):
+        issues.append("replica_set_required")
+    elif not hello.get("isWritablePrimary"):
+        issues.append("primary_required")
+    transactions_ready = not any(issue in issues for issue in ("replica_set_required", "primary_required"))
     unverified_products = None
     if readiness:
         shop = await SettingsRepository(db).get_settings() or {}
@@ -89,11 +89,10 @@ async def billing_status(db: Database, actor: Actor, readiness: bool = False):
             {"price_basis": {"$nin": ["inclusive", "exclusive"]}},
             {"price_revision": {"$in": [None, ""]}}, {"gst_rate": None},
         ]})
-    available = bool(enabled and active and pricing and calculation and not any(
-        issue in issues for issue in ("replica_set_required", "primary_required")
-    ))
+    available = bool(enabled and active and pricing and calculation and transactions_ready)
     profiles = await repository.get_pricing(active.pricing_revision_id) if available else None
-    return {"active": available, "checkout_blocked": (enabled or active is not None) and not available,
+    return {"active": available,
+            "checkout_blocked": not transactions_ready or ((enabled or active is not None) and not available),
             "default_profile_id": profiles.default_profile_id if profiles else None,
             "profiles": [{"id": profile.id, "name": profile.name} for profile in profiles.profiles
                          if profile.enabled and (owner or profile.available_to == "cashiers")] if profiles else [],

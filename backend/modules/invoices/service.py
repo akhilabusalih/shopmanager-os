@@ -4,10 +4,9 @@ ShopManager OS — Invoice Service (MongoDB, ACID Billing Engine)
 Billing transaction design:
   - On a replica-set MongoDB: create_invoice() runs inside a multi-document
     ACID transaction using session.with_transaction(callback).
-    Covers: counter increment + invoice insert + stock deduction + inventory log inserts.
-  - On standalone MongoDB (no replica set): the same operations run sequentially
-    without a session.  A partial failure leaves the DB in an inconsistent state.
-    The backend logs a prominent warning at startup (see verify_database_connection()).
+    Covers the invoice, invoice number, and linked catalog records. Stock writes
+    are included when stock tracking is enabled.
+  - Standalone MongoDB is rejected before any invoice write.
 
 Retry strategy (approved):
   - with_transaction() internally handles UnknownTransactionCommitResult retries.
@@ -16,8 +15,8 @@ Retry strategy (approved):
     with_transaction() handles that case internally per PyMongo docs.
 
 Invoice cancellation:
-  - Sets status → "Cancelled"; restores stock; writes InventoryLog entries.
-  - All within a transaction on replica-set; sequential on standalone.
+  - Sets status → "Cancelled" in a replica-set transaction.
+  - Stock is restored only for tracked sales when stock tracking is enabled.
   - invoice_no is NEVER reallocated or decremented.
 
 Hard deletion:
@@ -154,19 +153,19 @@ class InvoiceService:
                 pid = str(item.product_id)
                 required[pid] = required.get(pid, 0) + item.qty
 
+        track_stock = get_settings().STOCK_TRACKING_ENABLED
         cached: dict[str, Any] = {}
         for pid, qty_needed in required.items():
             product = await self.product_repo.get_by_id(pid)
             if not product:
                 raise NotFoundException("Linked product no longer exists")
-            if product:
-                if product.stock < qty_needed:
-                    raise InsufficientStockException(
-                        product_name=product.name,
-                        requested=qty_needed,
-                        available=product.stock,
-                    )
-                cached[pid] = product
+            if track_stock and product.stock < qty_needed:
+                raise InsufficientStockException(
+                    product_name=product.name,
+                    requested=qty_needed,
+                    available=product.stock,
+                )
+            cached[pid] = product
         return cached
 
     # ------------------------------------------------------------------
@@ -219,6 +218,16 @@ class InvoiceService:
             "total": _decimal(total),
         }
 
+    @classmethod
+    def legacy_invoice_amounts(cls, data: InvoiceCreate, seller_state: str):
+        """Calculate the legacy invoice identically for draft preview and Save."""
+        items = cls._build_items_with_gst(data)
+        if data.customer_state_code and data.customer_state_code != seller_state:
+            for item in items:
+                item.igst_amt = item.cgst_amt + item.sgst_amt
+                item.cgst_amt = item.sgst_amt = Decimal("0")
+        return items, cls._compute_invoice_totals(items)
+
     @staticmethod
     def _verify_totals(data: InvoiceCreate, server: dict[str, Decimal]) -> None:
         """Log a warning if frontend totals differ from server-computed values."""
@@ -239,8 +248,7 @@ class InvoiceService:
     @observe("business", "invoice.create")
     async def create_invoice(self, data: InvoiceCreate) -> InvoiceResponse:
         """
-        Create a new invoice with ACID guarantees (replica set) or
-        best-effort sequential writes (standalone MongoDB).
+        Create a new invoice in a replica-set transaction.
 
         Steps:
             1. Pre-flight stock check (outside transaction — read-only).
@@ -252,14 +260,9 @@ class InvoiceService:
         cached_products = await self._check_stock(data)
 
         # 2. Build items with server-recomputed GST
-        items_with_gst = self._build_items_with_gst(data)
         shop_settings = await self.settings_repo.get_settings() or {}
         seller_state = shop_settings.get("gst", {}).get("stateCode", "32")
-        if data.customer_state_code and data.customer_state_code != seller_state:
-            for item in items_with_gst:
-                item.igst_amt = item.cgst_amt + item.sgst_amt
-                item.cgst_amt = item.sgst_amt = Decimal("0")
-        server_totals = self._compute_invoice_totals(items_with_gst)
+        items_with_gst, server_totals = self.legacy_invoice_amounts(data, seller_state)
         self._verify_totals(data, server_totals)
 
         # 3. Settings
@@ -290,19 +293,19 @@ class InvoiceService:
         """
         Execute the billing transaction with TransientTransactionError retry.
 
-        On replica set: uses session.with_transaction(callback).
-        On standalone: runs the same operations sequentially (no session).
+        A writable replica set is required for session.with_transaction(callback).
         """
         # Detect replica set availability
         client = get_mongo_client()
         try:
             hello = await client.admin.command("hello")
-            is_replica_set = "setName" in hello
-        except Exception:
-            is_replica_set = False
+        except PyMongoError as exc:
+            raise BadRequestException("Could not check MongoDB for invoice saving. No invoice was written.") from exc
 
-        if not is_replica_set:
-            raise BadRequestException("Billing requires MongoDB replica set rs0; no data was written.")
+        if not hello.get("setName"):
+            raise BadRequestException("Invoice saving requires MongoDB configured as a replica set. No invoice was written.")
+        if hello.get("isWritablePrimary") is False:
+            raise BadRequestException("MongoDB has no writable primary for invoice saving. No invoice was written.")
         return await self._billing_with_transaction(
             client, data, items_with_gst, server_totals, cached_products, prefix, reset_policy,
         )
@@ -370,8 +373,19 @@ class InvoiceService:
           2. Insert invoice document.
           3. For each linked product: decrement stock, insert InventoryLog.
         """
-        # Versioned checkout validates its snapshot and stock before taking the shared counter.
-        stock_changes = await self._update_versioned_stock(items_with_gst, cached_products, session) if calculation is not None else {}
+        track_stock = get_settings().STOCK_TRACKING_ENABLED
+        stock_changes = {}
+        if track_stock and calculation is not None:
+            stock_changes = await self._update_versioned_stock(items_with_gst, cached_products, session)
+        elif not track_stock:
+            product_ids = sorted({item.product_id for item in items_with_gst if item.product_id})
+            if product_ids:
+                # Keep linked products in the transaction's conflict checks even without stock writes.
+                result = await self.db["products"].update_many(
+                    {"_id": {"$in": product_ids}}, {"$inc": {"billing_sale_fence": 1}}, session=session,
+                )
+                if result.matched_count != len(product_ids):
+                    raise BadRequestException("A product in this invoice is no longer available.")
 
         # Allocate the invoice number in the same transaction as the stock changes.
         if invoice_settings is None:
@@ -407,6 +421,7 @@ class InvoiceService:
             customer_state_code=data.customer_state_code,
             buyer_state_code=data.buyer_state_code or (data.customer_state_code if calculation is None else None),
             signatory_name=data.signatory_name,
+            stock_tracked=track_stock,
             transportation_mode=data.transportation_mode or None,
             vehicle_number=data.vehicle_number or None,
             supply_datetime=data.supply_datetime,
@@ -423,6 +438,8 @@ class InvoiceService:
 
         # 4. Insert invoice
         await self.repo.create_invoice_in_transaction(invoice, session=session)
+        if not track_stock:
+            return invoice
 
         # 5. Stock deduction + inventory log per product
         col_products = self.db["products"]
@@ -620,7 +637,7 @@ class InvoiceService:
         col_inv_logs = self.db["inventory_logs"]
         inv_log_docs = []
 
-        for item in invoice.items:
+        for item in invoice.items if get_settings().STOCK_TRACKING_ENABLED and invoice.stock_tracked is not False else ():
             if not item.product_id:
                 continue
             pid = item.product_id

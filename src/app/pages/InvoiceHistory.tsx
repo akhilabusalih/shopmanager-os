@@ -55,7 +55,7 @@ export function InvoiceHistory() {
   };
   useEffect(() => { load().catch(e => toast.error(e.message)); }, []);
   const cancelInvoice = async (id: string) => {
-    if (!confirm("Cancel this invoice and restore its stock?")) return;
+    if (!confirm("Cancel this invoice?")) return;
     try { await fetchApi(`/invoices/${id}/cancel`, {method: "POST"}); await load(); setSelectedInvoice(null); toast.success("Invoice cancelled"); }
     catch (e: any) { toast.error(e.message); }
   };

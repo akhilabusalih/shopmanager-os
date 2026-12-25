@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
   await installStartupProbe(page);
 });
 
-test('dashboard and module routes share the same sidebar, header, and toast host', async ({ page }) => {
+test('dashboard and module routes share the headerless shell and sidebar power controls', async ({ page }) => {
   const calls = await mockStartupApi(page, { delay: 0 });
   await page.route(/\/api\/customers(?:\?.*)?$/, route =>
     route.fulfill({ json: { items: [], total: 0, total_pages: 0 } }));
@@ -20,19 +20,17 @@ test('dashboard and module routes share the same sidebar, header, and toast host
   await openDashboard(page);
 
   const sidebar = page.locator('#root > div > aside');
-  const header = page.locator('#root > div > div > header');
   const toaster = page.locator('#root > div > section[aria-live="polite"]');
   const shell = {
     sidebar: await sidebar.elementHandle(),
-    header: await header.elementHandle(),
     toaster: await toaster.elementHandle(),
   };
   const expectSameShell = async (active: string) => {
     await expect(sidebar.getByRole('button', { name: active, exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(sidebar.locator('[aria-current="page"]')).toHaveCount(1);
-    expect(await page.evaluate(({ sidebar, header, toaster }) =>
+    await expect(page.getByRole('banner')).toHaveCount(0);
+    expect(await page.evaluate(({ sidebar, toaster }) =>
       sidebar === document.querySelector('#root > div > aside') &&
-      header === document.querySelector('#root > div > div > header') &&
       toaster === document.querySelector('#root > div > section[aria-live="polite"]'), shell)).toBe(true);
   };
 
@@ -64,26 +62,51 @@ test('dashboard and module routes share the same sidebar, header, and toast host
     await expect(main.getByRole('heading', { name: 'Modules' })).toBeVisible();
     expect(await sidebar.evaluate(element => element.getBoundingClientRect().width)).toBe(280);
   }
+  await sidebar.getByRole('button', { name: 'Analytics', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('/analytics$'));
+  await expectSameShell('Analytics');
   expect(calls.filter(path => path === '/auth/bootstrap')).toHaveLength(1);
 
-  const palette = page.getByPlaceholder('Search customers, products, invoices, or navigate...');
-  await header.getByRole('button', { name: /Search customers, products, invoices/ }).click();
-  await expect(palette).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(palette).toBeHidden();
-  await page.keyboard.press('Control+k');
-  await expect(palette).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(palette).toBeHidden();
+  await expect(page.getByRole('button', { name: /Search customers, products, invoices/ })).toHaveCount(0);
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    expect(await page.evaluate(keys =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', cancelable: true, ...keys })), modifier)).toBe(true);
+  }
 
-  await header.getByTitle('Power').click();
-  await expect(page.getByRole('button', { name: /Lock Session/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Shut Down System/ })).toBeVisible();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(page.getByRole('button', { name: /Lock Session/ })).toBeHidden();
+  const power = sidebar.getByRole('button', { name: 'Power', exact: true });
+  const options = page.getByRole('dialog', { name: 'Power options' });
+  expect((await power.boundingBox())!.y).toBeLessThan((await sidebar.getByRole('button', { name: 'Settings' }).boundingBox())!.y);
+  await power.click();
+  await expect(options.getByRole('button', { name: /Lock Session/ })).toBeVisible();
+  await options.getByRole('button', { name: /Shut Down System/ }).click();
+  await expect(options.getByRole('heading', { name: 'Shut Down ShopManager OS?' })).toBeVisible();
+  await options.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(options.getByRole('button', { name: /Lock Session/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(options).toHaveCount(0);
+  await expect(power).toBeFocused();
+
+  await page.setViewportSize({ width: 660, height: 730 });
+  await expect(power).toBeInViewport();
+  await power.click();
+  await expect(options).toBeVisible();
+  await options.getByRole('button', { name: 'Close power options' }).click();
+  await expect(power).toBeFocused();
+
+  let logouts = 0;
+  await page.route('**/api/auth/logout', route => {
+    logouts += 1;
+    return route.fulfill({ json: { success: true } });
+  });
+  await power.click();
+  await options.getByRole('button', { name: /Shut Down System/ }).click();
+  expect(logouts).toBe(0);
+  await options.getByRole('button', { name: 'Shut Down', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('/login$'));
+  expect(logouts).toBe(1);
 });
 
-test('dashboard keeps populated invoice and stock details and their original actions', async ({ page }) => {
+test('dashboard keeps populated invoice and catalog navigation and their original actions', async ({ page }) => {
   await mockStartupApi(page, { delay: 0 });
   await page.route('**/api/analytics/dashboard', route =>
     route.fulfill({ json: {
@@ -101,7 +124,7 @@ test('dashboard keeps populated invoice and stock details and their original act
   const main = page.getByRole('main');
   await expect(main.getByText('Fixture Paper Shop')).toBeVisible();
   await expect(main.getByRole('heading', { name: /Good (morning|afternoon|evening), Casey/ })).toBeVisible();
-  for (const value of ['₹240', '₹620', '2 invoices', '4 invoices total', 'in database', '2 products need restocking']) {
+  for (const value of ['₹240', '₹620', '2 invoices', '4 invoices total', 'in database']) {
     await expect(main.getByText(value, { exact: true })).toBeVisible();
   }
   const recent = main.locator('section').filter({ has: page.getByRole('heading', { name: 'Recent Invoices' }) });
@@ -115,7 +138,8 @@ test('dashboard keeps populated invoice and stock details and their original act
   await recent.getByRole('button', { name: 'View All' }).click();
   await expect(page).toHaveURL(/\/history$/);
   await dashboard.click();
-  await main.getByText('Low Stock Alert').click();
+  await expect(main.getByText('Low Stock Alert')).toHaveCount(0);
+  await main.getByRole('button', { name: /^Products Manage/ }).click();
   await expect(page).toHaveURL(/\/products$/);
 });
 

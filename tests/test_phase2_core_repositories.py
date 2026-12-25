@@ -10,12 +10,18 @@ Tests:
     6. InvoiceTemplateRepository default template enforcement and seeding
 """
 
+import asyncio
+import csv
 from decimal import Decimal
+import io
+import json
 import uuid
 import pytest
 import pytest_asyncio
 from bson.decimal128 import Decimal128
+from pydantic import ValidationError
 
+from backend.config.settings import get_settings
 from backend.config.database import (
     close_database_connection,
     get_database,
@@ -23,6 +29,7 @@ from backend.config.database import (
     init_db_indexes,
 )
 from backend.modules.customers.dto import CustomerCreate, CustomerResponse, CustomerUpdate
+from backend.modules.backup.service import BackupService
 from backend.modules.customers.models import CustomerDoc
 from backend.modules.customers.repository import CustomerRepository
 from backend.modules.customers.service import CustomerService
@@ -36,6 +43,7 @@ from backend.modules.templates.models import InvoiceTemplateDoc
 from backend.modules.templates.repository import InvoiceTemplateRepository
 from backend.modules.templates.service import InvoiceTemplateService
 from backend.shared.database.mongo_model import BaseMongoModel, convert_from_bson_types, convert_to_bson_types
+from backend.shared.exceptions.app_exceptions import BadRequestException
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -99,6 +107,7 @@ async def test_init_db_indexes_structure(test_db):
     assert "idx_products_name" in prod_indexes
     assert "idx_products_hsn" in prod_indexes
     assert "idx_products_stock" in prod_indexes
+    assert prod_indexes["uq_products_code"]["unique"] is True
 
 
 @pytest.mark.asyncio
@@ -156,7 +165,8 @@ async def test_customer_repository_and_service(test_db):
 
 
 @pytest.mark.asyncio
-async def test_product_repository_and_decimal128_storage(test_db):
+async def test_product_repository_and_decimal128_storage(test_db, monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     """Verify Product CRUD, stock adjustments, and Decimal128 BSON type enforcement."""
     repo = ProductRepository(test_db)
     service = ProductService(repo)
@@ -202,6 +212,115 @@ async def test_product_repository_and_decimal128_storage(test_db):
     # 3. Delete
     await service.delete_product(uuid.UUID(product.id))
     assert await repo.get_by_id(product.id) is None
+
+
+def test_product_requests_reject_non_finite_money():
+    for model, values in ((ProductCreate, {"name": "Test", "hsn": "4819"}), (ProductUpdate, {})):
+        with pytest.raises(ValidationError):
+            model(price="Infinity", **values)
+        with pytest.raises(ValidationError):
+            model(price=1, gst_rate="NaN", **values)
+
+
+@pytest.mark.asyncio
+async def test_product_edits_codes_and_stock_audit(test_db, monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
+    repo = ProductRepository(test_db)
+    service = ProductService(repo)
+    legacy = ProductDoc(name="Legacy [paper]", hsn="4819", price=Decimal("1560"), stock=7)
+    old_record = legacy.to_mongo()
+    old_record.pop("code")
+    await test_db.products.insert_one(old_record)
+
+    existing = (await service.get_all_products())[0]
+    assert existing.id == legacy.id
+    assert len(existing.code) == 5 and existing.code.isalnum()
+    assert await service.get_product(uuid.UUID(legacy.id)) == existing
+
+    new_code = "ABC23" if existing.code != "ABC23" else "ABC24"
+    choices = iter((existing.code, new_code))
+    monkeypatch.setattr("backend.modules.products.repository.new_product_code", lambda: next(choices))
+    second = await service.create_product(ProductCreate(name="New paper", hsn="4819", price=0))
+    assert second.code == new_code
+    exported = list(csv.DictReader(io.StringIO(await service.export_products(existing.code.lower()))))
+    assert [row["Product Code"] for row in exported] == [existing.code]
+    assert "Legacy [paper]" in await service.export_products("[paper]")
+
+    product_id = uuid.UUID(existing.id)
+    await test_db.products.update_one(
+        {"_id": existing.id}, {"$set": {"price_revision": "a", "price_basis": "exclusive", "stock": 8}},
+    )
+    edited = await service.update_product(product_id, ProductUpdate(
+        name="Renamed paper", description="Packing paper", category="Paper", hsn="4802",
+        price=7800, gst_rate=12, unit="bdl", stock=7, expected_stock=7,
+    ))
+    assert (edited.name, edited.description, edited.category, edited.hsn) == (
+        "Renamed paper", "Packing paper", "Paper", "4802",
+    )
+    assert (edited.price, edited.gst_rate, edited.unit, edited.stock, edited.code) == (
+        7800, 12, "bdl", 8, existing.code,
+    )
+    assert edited.price_revision != "a"
+    assert await test_db.inventory_logs.count_documents({}) == 0
+
+    with pytest.raises(BadRequestException, match="expected_stock"):
+        await service.update_product(product_id, ProductUpdate(stock=10))
+    with pytest.raises(BadRequestException, match="Product changed"):
+        await service.update_product(product_id, ProductUpdate(stock=10, expected_stock=7))
+    change = ProductUpdate(stock=10, expected_stock=8, price=8000)
+    if (await test_db.client.admin.command("hello")).get("setName"):
+        from backend.modules.invoices.models import InventoryLogDoc
+
+        def fail_audit(_log):
+            raise RuntimeError("Audit write failed")
+
+        with monkeypatch.context() as isolated_patch:
+            isolated_patch.setattr(InventoryLogDoc, "to_mongo", fail_audit)
+            with pytest.raises(RuntimeError, match="Audit write failed"):
+                await service.update_product(product_id, change)
+        assert (await service.get_product(product_id)).price == 7800
+        assert (await service.get_product(product_id)).stock == 8
+        assert (await service.update_product(product_id, change)).stock == 10
+        assert (await service.adjust_stock(product_id, ProductStockUpdate(stock_delta=-2))).stock == 8
+        with pytest.raises(BadRequestException, match="stock negative"):
+            await service.adjust_stock(product_id, ProductStockUpdate(stock_delta=-9))
+        logs = await test_db.inventory_logs.find({"product_id": existing.id}).to_list()
+        assert {(row["qty_before"], row["qty_change"], row["qty_after"]) for row in logs} == {
+            (8, 2, 10), (10, -2, 8),
+        }
+        assert (await service.get_product(product_id)).price == 8000
+    else:
+        with pytest.raises(BadRequestException, match="Stock changes require MongoDB replica set"):
+            await service.update_product(product_id, change)
+        assert (await service.get_product(product_id)).price == 7800
+        assert (await service.get_product(product_id)).stock == 8
+        assert await test_db.inventory_logs.count_documents({}) == 0
+
+    await service.delete_product(product_id)
+    assert await repo.get_by_id(legacy.id) is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_legacy_product_code_assignment(test_db):
+    repo = ProductRepository(test_db)
+    legacy = ProductDoc(name="Legacy stock", hsn="4819", price=Decimal("1.00"))
+    await test_db.products.insert_one(legacy.to_mongo())
+    one, two = await asyncio.gather(repo.ensure_code(legacy), repo.ensure_code(legacy))
+    assert one.code == two.code
+    assert (await repo.get_by_id(legacy.id)).code == one.code
+
+
+@pytest.mark.asyncio
+async def test_backup_rejects_duplicate_product_codes_before_restore(test_db):
+    repo = ProductRepository(test_db)
+    original = await repo.create(ProductDoc(name="Original", hsn="4819", price=Decimal("1.00")))
+    backup_service = BackupService(test_db)
+    backup = await backup_service.create_backup()
+    backup["products"].append({**backup["products"][0], "_id": str(uuid.uuid4())})
+    with pytest.raises(BadRequestException, match="Duplicate product codes"):
+        await backup_service.restore_backup(json.dumps(backup))
+    assert await test_db.products.count_documents({}) == 1
+    assert (await repo.get_by_id(original.id)).code == original.code
 
 
 @pytest.mark.asyncio

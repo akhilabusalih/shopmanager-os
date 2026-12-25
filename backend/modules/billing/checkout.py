@@ -121,7 +121,7 @@ class PreparedCheckout:
 
 async def fence_checkout_inputs(db: Any, data: CheckoutInput) -> None:
     # MongoDB snapshot reads alone cannot detect a later write to a read-only document.
-    # Stock writes already fence the product rows. Force a write on the other sources
+    # Checkout also fences the product rows. Force a write on the other sources
     # so concurrent settings/customer updates participate in the same conflict check.
     await db["app_settings"].update_one({"_id": SHOP_SETTINGS_KEY}, {"$inc": {"billing_sale_fence": 1}})
     if data.customer_id is not None:

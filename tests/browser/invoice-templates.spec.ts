@@ -20,6 +20,32 @@ async function openTemplates(page: Page) {
   await page.getByRole("button", { name: "Invoice Templates", exact: true }).click();
 }
 
+test("CraftMyPDF sample preview opens the returned PDF in the existing settings", async ({ page }) => {
+  test.skip(!fixture || process.env.TEMPLATE_RESTART === "1", "Requires an isolated template fixture.");
+  await login(page, "staging-owner");
+  await page.route("**/api/templates/manage/a4", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), craftmypdf_sample_ready: true } });
+  });
+  let requests = 0;
+  await page.route("**/api/templates/manage/a4/craftmypdf-sample", async route => {
+    requests += 1;
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postData()).toBeNull();
+    await route.fulfill({ contentType: "application/pdf", body: "%PDF-1.7\nsynthetic transport fixture" });
+  });
+  await openTemplates(page);
+  await page.getByRole("button", { name: "Preview CraftMyPDF Sample" }).click();
+  const preview = page.getByRole("dialog", { name: "A4 Invoice Preview · Sample" });
+  const frame = preview.getByTitle("CraftMyPDF sample invoice PDF");
+  await expect(frame).toHaveAttribute("src", /^blob:/);
+  const print = preview.getByRole("link", { name: "Open sample PDF for printing" });
+  expect((await frame.getAttribute("src"))?.split("#")[0]).toBe(await print.getAttribute("href"));
+  await preview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  expect(requests).toBe(1);
+});
+
 test("independent template lifecycle, cashier reprint and backup restore", async ({ page, browser }, info) => {
   test.skip(!fixture || process.env.TEMPLATE_RESTART === "1" || !invoice, "Requires an isolated template fixture.");
   test.setTimeout(120000);

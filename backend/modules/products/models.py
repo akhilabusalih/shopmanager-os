@@ -4,7 +4,7 @@ ShopManager OS — Product Document Model (MongoDB)
 
 from decimal import Decimal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from backend.modules.billing.models import PriceBasis
 from backend.shared.database.mongo_model import BaseMongoModel
@@ -16,6 +16,7 @@ class ProductDoc(BaseMongoModel):
     Stored in collection 'products' with price and gst_rate as Decimal128.
     """
 
+    code: str | None = Field(default=None, pattern=r"^[A-Z0-9]{5}$")
     description: str = ""
     category: str = ""
     name: str

@@ -1,5 +1,6 @@
 """Bindings for the bundled A4 layout supplied with ShopManager."""
 
+from hashlib import sha256
 from pathlib import Path
 
 from jinja2 import StrictUndefined
@@ -11,6 +12,13 @@ from backend.shared.validators.gstin_validator import STATE_CODE_NAMES
 
 A4_DESIGN = Path(__file__).with_name("a4_invoice.html").read_text(encoding="utf-8")
 _TEMPLATE = ImmutableSandboxedEnvironment(autoescape=True, undefined=StrictUndefined).from_string(A4_DESIGN)
+
+
+def is_builtin_a4(content: str) -> bool:
+    # Recognize existing database copies of the retired starter layout.
+    return content == A4_DESIGN or sha256(content.encode()).hexdigest() == (
+        "bcc5093fad096b3a44fb21cab915c2471ea21b595e6c8eedca07e5d55668d94b"
+    )
 
 
 def render_a4_design(invoice, settings):

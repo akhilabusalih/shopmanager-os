@@ -12,10 +12,10 @@ class ProductBase(BaseModel):
     category: str = ""
     name: str = Field(..., min_length=1, max_length=200)
     hsn: str = Field(..., min_length=1, max_length=20)
-    price: float = Field(..., ge=0)
+    price: float = Field(..., ge=0, allow_inf_nan=False)
     stock: int = Field(default=0, ge=0)
     unit: str | None = Field(default=None, max_length=20)
-    gst_rate: float | None = Field(default=None, ge=0, le=100)
+    gst_rate: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 class ProductCreate(ProductBase):
@@ -35,10 +35,10 @@ class ProductUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
     hsn: str | None = Field(default=None, min_length=1, max_length=20)
-    price: float | None = Field(default=None, ge=0)
+    price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     stock: int | None = Field(default=None, ge=0)
     unit: str | None = Field(default=None, max_length=20)
-    gst_rate: float | None = Field(default=None, ge=0, le=100)
+    gst_rate: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 class ProductStockUpdate(BaseModel):
@@ -48,6 +48,7 @@ class ProductStockUpdate(BaseModel):
 
 class ProductResponse(ProductBase):
     id: UUID
+    code: str | None = None
     created_at: datetime
     updated_at: datetime
 

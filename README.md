@@ -77,6 +77,12 @@ The same command starts Vite for development and serves the compiled `dist/` fro
 
 On a new store, complete onboarding and retain the one-time recovery key. Sign in to the monitor with an existing ShopManager account. The monitor issues its own local session.
 
+### Billing and inventory
+
+Use the sidebar to switch modules or open **Power** for session lock and shutdown. Search within Billing or Inventory by product name, HSN, or the five-character product code. Inventory is a product catalog. Billing records quantities sold and issues invoices independently of stock balances. Ordinary product edits work with standalone MongoDB. Invoice issuance and cancellation still require a replica set.
+
+In Billing, **Add** opens the item editor. Confirm quantity, rate, and GST to include the line in the cart and totals. **Save Draft** keeps the bill in browser storage. **Print Draft** uses the selected A4 or thermal template and marks the document as a draft. **Save Invoice** issues the invoice through the configured checkout and makes it available in Invoice History.
+
 ## Users and system architecture
 
 ### User and permissions diagram
@@ -127,12 +133,11 @@ flowchart LR
     catalog[("Products and customers")] --> billing
     policy[("Active pricing and calculation revisions")] --> billing
     billing --> issued[("Saved invoices and calculation snapshots")]
-    billing --> inventory[("Product stock and inventory movements")]
     issued --> outputs["Invoice History, reports, analytics and exports"]
     issued --> print["A4 invoice or thermal receipt"]
     layouts[("Active layout by print format")] --> print
     issued --> backup["Business backup"]
-    inventory --> backup
+    inventory[("Historical stock and inventory movements")] --> backup
     catalog --> backup
     layouts --> backup
     policy --> backup
@@ -170,7 +175,7 @@ sequenceDiagram
     Cashier->>UI: Save reviewed quote
     UI->>API: POST /api/v2/invoices with idempotency key
     API->>DB: Claim attempt and validate current sale inputs
-    API->>DB: Commit invoice, counter and inventory effects atomically
+    API->>DB: Commit invoice and counter atomically
     alt Commit confirmed
         API-->>UI: Saved invoice
     else Commit status unresolved
@@ -179,7 +184,7 @@ sequenceDiagram
     end
 ```
 
-The versioned path keeps a saved financial snapshot and rejects stale quotes. Issued invoices retain their values after policy, catalog, or template changes. Paid, credit and cancelled invoices have distinct statuses. Cancelling a sale restores stock transactionally. [Billing calculation foundation](docs/BILLING_CALCULATION_FOUNDATION.md) · [Requirement traceability](docs/BILLING_REQUIREMENT_TRACEABILITY.md)
+The versioned path keeps a saved financial snapshot and rejects stale quotes. Issued invoices retain their values after policy, catalog, or template changes. Paid, credit and cancelled invoices have distinct statuses. Historical stock and inventory records remain available in backups. The backend setting `STOCK_TRACKING_ENABLED` defaults to `false`. [Billing calculation foundation](docs/BILLING_CALCULATION_FOUNDATION.md) · [Requirement traceability](docs/BILLING_REQUIREMENT_TRACEABILITY.md)
 
 ### Checkout attempt state diagram
 

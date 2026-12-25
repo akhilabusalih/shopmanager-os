@@ -50,11 +50,31 @@ async def test_production_flag_blocks_legacy_checkout_when_policy_is_missing(mon
     monkeypatch.setattr(BillingRepository, "get_active_pair", AsyncMock(return_value=(None, None, None)))
     actor = AuthenticatedUser(user_id="cashier", username="cashier", token_version=0, role="operator")
 
-    readiness = await billing_status(None, actor)
+    database = type("ReplicaFixture", (), {"command": AsyncMock(return_value={"setName": "rs0", "isWritablePrimary": True})})()
+    readiness = await billing_status(database, actor)
     assert readiness["issues"] == ["policy_missing"]
     assert readiness["checkout_blocked"] is True
     with pytest.raises(ConflictException):
         await create_invoice(None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("hello", "issue"), [
+    ({"isWritablePrimary": True}, "replica_set_required"),
+    ({"setName": "shop", "isWritablePrimary": False}, "primary_required"),
+    ({"setName": "shop", "isWritablePrimary": True}, None),
+])
+async def test_legacy_checkout_reports_database_readiness(monkeypatch, hello, issue):
+    monkeypatch.setattr(get_settings(), "ENVIRONMENT", "development")
+    monkeypatch.setattr(BillingRepository, "get_active_pair", AsyncMock(return_value=(None, None, None)))
+    database = type("TopologyFixture", (), {"command": AsyncMock(return_value=hello)})()
+    actor = AuthenticatedUser(user_id="cashier", username="cashier", token_version=0, role="operator")
+
+    status = await billing_status(database, actor)
+    assert status["active"] is False
+    assert status["checkout_blocked"] is (issue is not None)
+    if issue:
+        assert issue in status["issues"]
 
 
 def rate(amount, basis="exclusive"):
@@ -203,7 +223,11 @@ async def test_versioned_invoice_read_print_and_backup_restore():
                 for template in ("a4", "thermal"):
                     printed = await http.get(endpoint + "/html", params={"template_type": template})
                     assert printed.status_code == 200
-                    assert "934.56" in printed.text and "792.00" in printed.text and "88.00" in printed.text
+                    assert "934.56" in printed.text and "792.00" in printed.text
+                    if template == "thermal":
+                        assert "88.00" in printed.text
+                    else:
+                        assert "Discount:" not in printed.text
 
                 saved = await http.get("/api/backup/export")
                 backup = saved.json()
@@ -242,6 +266,7 @@ async def test_versioned_invoice_read_print_and_backup_restore():
 
 @pytest.mark.asyncio
 async def test_staging_quote_commit_races_and_restore(monkeypatch):
+    monkeypatch.setattr(get_settings(), "STOCK_TRACKING_ENABLED", True)
     uri = os.getenv("BILLING_TEST_MONGO_URI")
     if not uri:
         pytest.skip("Provide an isolated replica set URI to exercise checkout")

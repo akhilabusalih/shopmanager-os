@@ -2,7 +2,7 @@ import { session } from "../../lib/sessionStore";
 import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
-import { Store, Lock, PowerOff, X } from "lucide-react";
+import { Store, Lock, Power, X } from "lucide-react";
 
 type Phase = "dialog" | "confirm" | "shutting_down";
 
@@ -88,6 +88,11 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
       {/* Backdrop */}
       <motion.div
         key="backdrop"
+        role="dialog"
+        aria-label="Power options"
+        onKeyDown={event => {
+          if (event.key === "Escape") onClose();
+        }}
         className="fixed inset-0 z-[100] flex items-center justify-center"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -114,6 +119,8 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
               <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
                 {/* Close button */}
                 <button
+                  autoFocus
+                  aria-label="Close power options"
                   onClick={onClose}
                   className="absolute top-4 right-4 w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center transition-colors"
                 >
@@ -157,7 +164,7 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
                     className="w-full flex items-center gap-4 px-5 py-4 bg-slate-50 hover:bg-red-50 border border-slate-200 hover:border-red-200 rounded-xl transition-all text-left group"
                   >
                     <div className="w-11 h-11 bg-red-100 group-hover:bg-red-200 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors">
-                      <PowerOff className="w-5 h-5 text-red-600" />
+                      <Power aria-hidden="true" className="w-5 h-5 text-red-600" />
                     </div>
                     <div>
                       <p className="font-semibold text-slate-900 text-sm">Shut Down System</p>
@@ -190,7 +197,7 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
               <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
                 <div className="pt-10 pb-5 px-8 text-center">
                   <div className="w-14 h-14 bg-red-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg shadow-red-600/25">
-                    <PowerOff className="w-7 h-7 text-white" />
+                    <Power aria-hidden="true" className="w-7 h-7 text-white" />
                   </div>
                   <h2 className="text-slate-900 font-bold" style={{ fontSize: "1.05rem" }}>
                     Shut Down ShopManager OS?
@@ -210,6 +217,7 @@ export function PowerDialog({ onClose }: PowerDialogProps) {
                     Shut Down
                   </motion.button>
                   <button
+                    autoFocus
                     onClick={() => setPhase("dialog")}
                     className="w-full py-3 text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors border border-slate-200 hover:border-slate-300 rounded-xl"
                   >

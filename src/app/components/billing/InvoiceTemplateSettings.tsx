@@ -8,6 +8,8 @@ type Activation = { version_id: string | null; actor: string; at: string };
 type Workspace = {
   can_manage: boolean; active_name: string; active_id: string | null; revision: string | null;
   width: string; versions: Version[]; activations: Activation[]; actors: Record<string, string>;
+  craftmypdf_sample_ready?: boolean;
+  craftmypdf_active?: boolean;
 };
 type Preview = { html: string; width: string; version: Version | null; interstate: boolean };
 type Change = { operation: "activate" | "restore" | "delete"; version?: Version };
@@ -45,6 +47,8 @@ function TemplateCard({ kind }: { kind: Kind }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview>();
+  const [samplePdf, setSamplePdf] = useState<Blob>();
+  const [sampleUrl, setSampleUrl] = useState("");
   const [frameReady, setFrameReady] = useState(false);
   const [confirm, setConfirm] = useState<Change>();
 
@@ -58,8 +62,18 @@ function TemplateCard({ kind }: { kind: Kind }) {
     finally { setBusy(""); }
   }, []);
   useEffect(() => { void run("Loading templates…", load); }, [load, run]);
+  useEffect(() => {
+    if (!samplePdf) { setSampleUrl(""); return; }
+    const url = URL.createObjectURL(samplePdf);
+    setSampleUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [samplePdf]);
 
   const showPreview = (version: Version | null, interstate = false) => void run("Rendering sample…", async () => {
+    if (!version && workspace?.craftmypdf_active) {
+      setSamplePdf(await fetchApi(`${endpoint}/preview`, {responseType: "blob", timeoutMs: 25000}));
+      return;
+    }
     const query = new URLSearchParams({ interstate: String(interstate) });
     if (version) query.set("version_id", version.id);
     const result = await fetchApi(`${endpoint}/preview?${query}`, { timeoutMs: 10000 });
@@ -103,11 +117,11 @@ function TemplateCard({ kind }: { kind: Kind }) {
           <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
           {workspace && <p className="mt-1 break-words text-xs text-slate-600">{workspace.active_name}
             <span className="inline-block whitespace-nowrap"> · {kind === "a4" ? "A4 paper" : workspace.width}</span>
-            {active && <> · {dateLabel(active.at)}</>}</p>}
+            {active && !workspace.craftmypdf_active && <> · {dateLabel(active.at)}</>}</p>}
         </div>
       </div>
       {workspace && <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">
-        {workspace.active_id ? "Custom active" : "Default layout"}
+        {workspace.craftmypdf_active ? "CraftMyPDF active" : workspace.active_id ? "Custom active" : "Default layout"}
       </span>}
     </header>
     {busy && <p role="status" className="text-sm text-slate-600">{busy}</p>}
@@ -123,10 +137,21 @@ function TemplateCard({ kind }: { kind: Kind }) {
             if (file) void run("Uploading and validating…", () => uploaded(file));
           }} />
           <button className={button} disabled={!!busy} onClick={() => chooser.current?.click()}><Upload size={16} /> Upload Custom</button>
-          <button className={button} disabled={!!busy} onClick={() => setConfirm({ operation: "restore" })}><RotateCcw size={16} /> Restore Default</button>
+          {!workspace.craftmypdf_active && <button className={button} disabled={!!busy} onClick={() => setConfirm({ operation: "restore" })}><RotateCcw size={16} /> Restore Default</button>}
           <button className={button} disabled={!!busy} onClick={downloadStarter}><Download size={16} /> Get starter file</button>
         </>}
       </div>
+      {kind === "a4" && workspace.can_manage && !workspace.craftmypdf_active && <div className="space-y-1 border-t border-slate-200 pt-3">
+        <button type="button" className={button} disabled={!!busy || !workspace.craftmypdf_sample_ready}
+          onClick={() => void run("Rendering CraftMyPDF sample…", async () => {
+            setSamplePdf(await fetchApi(`${endpoint}/craftmypdf-sample`, {
+              method: "POST", responseType: "blob", timeoutMs: 20000,
+            }));
+          })}><Eye size={16} /> Preview CraftMyPDF Sample</button>
+        <p className="text-xs text-slate-600">{workspace.craftmypdf_sample_ready
+          ? "Renders the configured template with sample invoice data."
+          : "Set CRAFTMYPDF_API_KEY on the backend to enable sample preview."}</p>
+      </div>}
       {!workspace.can_manage && <p className="text-sm text-slate-600">An administrator can upload or change the active template.</p>}
       {workspace.can_manage && workspace.versions.length === 0 && <p className="text-sm text-slate-600">No custom templates uploaded.</p>}
       {workspace.versions.length > 0 && <details open className="rounded-lg border border-slate-200 bg-white p-3">
@@ -140,7 +165,7 @@ function TemplateCard({ kind }: { kind: Kind }) {
               <p className="text-xs text-slate-600">Version {version.id.slice(0, 8)} · {dateLabel(version.uploaded_at)} · {workspace.actors[version.uploaded_by] ?? version.uploaded_by}</p>
               <div className="flex flex-wrap gap-2">
                 <button className={button} disabled={!!busy} onClick={() => showPreview(version)}>Preview version</button>
-                {version.previewed && !current && <button className={button} disabled={!!busy} onClick={() => setConfirm({ operation: "activate", version })}>
+                {version.previewed && !current && !workspace.craftmypdf_active && <button className={button} disabled={!!busy} onClick={() => setConfirm({ operation: "activate", version })}>
                   {historical ? "Restore version" : "Activate version"}
                 </button>}
                 {!historical && <button className={button} disabled={!!busy} onClick={() => setConfirm({ operation: "delete", version })}>Delete draft</button>}
@@ -158,6 +183,17 @@ function TemplateCard({ kind }: { kind: Kind }) {
         </ul>
       </details>}
     </>}
+    {samplePdf && <Modal title="A4 Invoice Preview · Sample" close={() => setSamplePdf(undefined)}>
+      <div className="bg-slate-100 p-3">
+        {sampleUrl && <iframe title="CraftMyPDF sample invoice PDF" src={`${sampleUrl}#view=Fit`}
+          className="block h-[64dvh] w-full rounded-md bg-white" />}
+      </div>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
+        {sampleUrl && <a className={button} href={sampleUrl} target="_blank" rel="noopener" aria-label="Open sample PDF for printing">
+          <Printer size={16} /> Open printable PDF
+        </a>}
+      </footer>
+    </Modal>}
     {preview && <Modal title={preview.version?.name ?? `${title} preview`} close={() => setPreview(undefined)}>
       <div className="space-y-3 bg-slate-100 p-3 sm:p-4">
         {error && <p role="alert" className="text-sm text-red-900">{error}</p>}

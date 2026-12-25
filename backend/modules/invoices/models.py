@@ -83,6 +83,7 @@ class InvoiceDoc(BaseMongoModel, InvoiceTransport):
     customer_state_code: Optional[str] = Field(default=None)
     buyer_state_code: str | None = None
     signatory_name: str | None = None
+    stock_tracked: bool | None = None
 
     subtotal: Decimal = Field(default=Decimal("0"))
     cgst: Decimal = Field(default=Decimal("0"))

@@ -1,11 +1,10 @@
 import { operationId, reportEvent } from "../../lib/telemetry";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Calculator, FileText, Printer, Save, X, Search, UserPlus,
-  ChevronDown, ChevronUp, FileCheck, Download,
-  User, Phone, MapPin, Hash, Building2, CreditCard,
-  Banknote, Smartphone, Landmark, AlertCircle,
-  ZoomIn, ZoomOut, Maximize2,
+  ChevronDown, ChevronUp, FileCheck,
+  User, Phone, MapPin, Hash, Building2,
+  Banknote, Smartphone, AlertCircle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
@@ -16,12 +15,10 @@ import type {
 import { computeInvoiceTotals } from "../components/billing/billingTypes";
 import { fmt, numberToWords, nextInvoiceNo, todayDate } from "../components/billing/billingUtils";
 import { NewCustomerModal } from "../components/billing/NewCustomerModal";
-import { ProductTable } from "../components/billing/ProductTable";
-import { InvoicePreviewA4 } from "../components/billing/InvoicePreviewA4";
-import { InvoicePreviewThermal } from "../components/billing/InvoicePreviewThermal";
-import { ApiError, fetchApi, listItems, allInvoices, printInvoice } from "../../lib/api";
+import { CartItemEditor, CartLines, ProductCatalog } from "../components/billing/ProductTable";
+import { ApiError, fetchApi, listItems, allInvoices, printInvoice, printInvoiceDocument } from "../../lib/api";
 import { quoteItems, quoteTotals, useAuthoritativeQuote, useCheckoutStatus } from "../components/billing/authoritativeQuote";
-import type { PriceOverride, Supply } from "../components/billing/authoritativeQuote";
+import type { Supply } from "../components/billing/authoritativeQuote";
 
 const SESSION_DRAFT = "shopmanager_checkout_draft";
 const PENDING_CHECKOUT = "shopmanager_checkout_pending";
@@ -33,14 +30,11 @@ function newItem(): InvoiceItem {
   return { id: crypto.randomUUID(), description: "", hsn: "", qty: 1, unit: defaults.defaultUnit || "pcs", rate: 0, gstRate: defaults.defaultGSTRate ?? 18 };
 }
 
-const PAYMENT_OPTIONS: { id: PaymentMethod; label: string; icon: any }[] = [
+const PAYMENT_OPTIONS = [
   { id: "cash", label: "Cash", icon: Banknote },
   { id: "upi", label: "UPI", icon: Smartphone },
-  { id: "bank", label: "Bank Transfer", icon: Landmark },
-  { id: "credit", label: "Credit", icon: CreditCard },
-];
-
-const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200];
+] as const;
+const FOOTER_BUTTON = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50";
 
 export function Billing() {
   // ── Data ──────────────────────────────────────────────────────────────
@@ -61,7 +55,8 @@ export function Billing() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [walkinName, setWalkinName] = useState("");
   const [walkinPhone, setWalkinPhone] = useState("");
-  const [items, setItems] = useState<InvoiceItem[]>(() => [newItem()]);
+  const [items, setItems] = useState<InvoiceItem[]>([]);
+  const [editor, setEditor] = useState<{ item: InvoiceItem; isNew: boolean }>();
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [selectedProfileId, setProfileId] = useState<string>();
   const [supply, setSupply] = useState<Supply>("store");
@@ -84,19 +79,14 @@ export function Billing() {
   const [showCustomerDrop, setShowCustomerDrop] = useState(false);
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const custSearchRef = useRef<HTMLDivElement>(null);
-
-  // ── Panel resize ───────────────────────────────────────────────────────
-  const splitContainerRef = useRef<HTMLDivElement>(null);
-  const [leftPanelPx, setLeftPanelPx] = useState<number | null>(null);
-  const panelDragging = useRef(false);
-
-  // ── Preview zoom ───────────────────────────────────────────────────────
-  const previewScrollRef = useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = useState(100);
+  const productSearchRef = useRef<HTMLInputElement>(null);
+  const outputChosen = useRef(false);
 
   // ── Init & Backend Sync ───────────────────────────────────────────────
-  const [isOffline, setIsOffline] = useState(false);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const [catalogReload, setCatalogReload] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
 
   const loadNextNumber = async () => {
     try {
@@ -110,75 +100,31 @@ export function Billing() {
   };
 
   useEffect(() => {
-    fetchApi("/settings").then(r => {
-      setOutputMode(r.settings.print?.defaultOutput || "a4");
-    }).catch(e => toast.error(e.message));
-    loadNextNumber();
-    const isMigrated = true;
-
-    // Fetch live customers with fallback
-    fetchApi("/customers?per_page=100")
-      .then(res => {
-        if (Array.isArray(res) || res?.items) {
-          const apiCusts: Customer[] = listItems(res).map((item: any) => ({
-            id: item.id,
-            name: item.name,
-            phone: item.phone,
-            email: item.email || undefined,
-            address: item.address,
-            city: item.city || undefined,
-            state: item.state,
-            stateCode: item.state_code,
-            pincode: item.pincode || undefined,
-            gstin: item.gstin,
-          }));
-          setCustomers(apiCusts);
-          setIsOffline(false);
-        }
-      })
-      .catch(() => {
-        if (!isMigrated) {
-          const c: Customer[] = JSON.parse(localStorage.getItem("customers") || "[]");
-          setCustomers(c);
-        }
-        setIsOffline(true);
-      });
-
-    // Fetch live products with fallback
-    fetchApi("/products?per_page=100")
-      .then(res => {
-        if (Array.isArray(res) || res?.items) {
-          const apiProds: Product[] = listItems(res).map((item: any) => ({
-            id: item.id,
-            name: item.name,
-            hsn: item.hsn,
-            price: item.price,
-            stock: item.stock,
-            unit: item.unit || "pcs",
-            gstRate: item.gst_rate ?? 18,
-          }));
-          setProducts(apiProds);
-        }
-      })
-      .catch(() => {
-        if (!isMigrated) {
-          const p: Product[] = JSON.parse(localStorage.getItem("products") || "[]");
-          setProducts(p);
-        }
-        setIsOffline(true);
-      });
+    const controller = new AbortController();
+    fetchApi("/settings", { signal: controller.signal, timeoutMs: 8000 }).then(result => {
+      if (!outputChosen.current) setOutputMode(result.settings?.print?.defaultOutput === "thermal" ? "thermal" : "a4");
+    }).catch(error => {
+      if (!controller.signal.aborted) toast.error(error.message);
+    });
+    void loadNextNumber();
 
     // Restore draft if saved
     const savedDraft = sessionStorage.getItem(SESSION_DRAFT) ?? localStorage.getItem("shopmanager_billing_draft");
     if (savedDraft) {
       try {
         const draft = JSON.parse(savedDraft);
-        if (draft.outputMode) setOutputMode(draft.outputMode);
+        if (draft.outputMode === "a4" || draft.outputMode === "thermal") {
+          outputChosen.current = true;
+          setOutputMode(draft.outputMode);
+        }
         if (draft.customerMode) setCustomerMode(draft.customerMode);
         if (draft.selectedCustomer) setSelectedCustomer(draft.selectedCustomer);
         if (draft.walkinName) setWalkinName(draft.walkinName);
         if (draft.walkinPhone) setWalkinPhone(draft.walkinPhone);
-        if (draft.items && draft.items.length > 0) setItems(draft.items);
+        if (Array.isArray(draft.items)) {
+          setItems(draft.items.filter((item: InvoiceItem) =>
+            typeof item?.description === "string" && (item.description.trim() || item.productId || item.rate > 0)));
+        }
         if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
         if (draft.details) setDetails(d => ({ ...d, ...draft.details }));
         if (draft.attemptId) setAttemptId(draft.attemptId);
@@ -191,7 +137,32 @@ export function Billing() {
       }
     }
     setRestored(true);
+    return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, timeoutMs: 8000 };
+    const loadCustomers = fetchApi("/customers?per_page=100", options).then(response => {
+      setCustomers(listItems(response).map(item => ({
+        id: item.id, name: item.name, phone: item.phone, email: item.email || undefined,
+        address: item.address, city: item.city || undefined, state: item.state, stateCode: item.state_code,
+        pincode: item.pincode || undefined, gstin: item.gstin,
+      })));
+    });
+    const loadProducts = fetchApi("/products?per_page=100", options).then(response => {
+      setProducts(listItems(response).map(item => ({
+        id: item.id, code: item.code, name: item.name, hsn: item.hsn, price: item.price,
+        unit: item.unit || "pcs", gstRate: item.gst_rate ?? 18,
+      })));
+    });
+    void Promise.allSettled([loadCustomers, loadProducts]).then(results => {
+      if (!controller.signal.aborted) {
+        setLoadErrors(["Customers", "Products"].filter((_, index) => results[index].status === "rejected"));
+      }
+    });
+    return () => controller.abort();
+  }, [catalogReload]);
 
   useEffect(() => {
     if (!active) return;
@@ -220,63 +191,11 @@ export function Billing() {
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  // ── Panel drag ─────────────────────────────────────────────────────────
-  const startPanelDrag = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    const container = splitContainerRef.current;
-    if (!container) return;
-    panelDragging.current = true;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-
-    const onMove = (mv: MouseEvent) => {
-      if (!panelDragging.current) return;
-      const rect = container.getBoundingClientRect();
-      const innerWidth = rect.width - 24; // subtract p-3 padding (12px each side)
-      const mouseLeft = mv.clientX - rect.left - 12; // offset by left padding
-      const min = innerWidth * 0.28;
-      const max = innerWidth * 0.70;
-      setLeftPanelPx(Math.max(min, Math.min(max, mouseLeft)));
-    };
-    const onUp = () => {
-      panelDragging.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
-  }, []);
-
-  // ── Zoom handlers ──────────────────────────────────────────────────────
-  const stepZoom = (delta: number) => {
-    setZoom(prev => {
-      const next = prev + delta;
-      return Math.max(50, Math.min(200, next));
-    });
-  };
-
-  const handleFitWidth = () => {
-    if (!previewScrollRef.current) return;
-    const cw = previewScrollRef.current.clientWidth - 48;
-    const contentW = outputMode === "a4" ? 794 : 308;
-    setZoom(Math.round((cw / contentW) * 100));
-  };
-
-  const handleFitPage = () => {
-    if (!previewScrollRef.current) return;
-    const cw = previewScrollRef.current.clientWidth - 48;
-    const ch = previewScrollRef.current.clientHeight - 48;
-    const contentW = outputMode === "a4" ? 794 : 308;
-    const contentH = outputMode === "a4" ? 1123 : 520;
-    setZoom(Math.round(Math.min(cw / contentW, ch / contentH) * 100));
-  };
-
   // ── Computed ───────────────────────────────────────────────────────────
+  const validLines = items.every(item => item.description.trim() && Number.isSafeInteger(item.qty) && item.qty > 0
+    && Number.isFinite(item.rate) && item.rate >= 0 && Number.isFinite(item.gstRate) && item.gstRate >= 0 && item.gstRate <= 100);
   const readyToQuote = active && restored && !recovery && (customerMode === "walkin" ? walkinName.trim() : selectedCustomer)
-    && items.length > 0 && items.every(item => item.description.trim() && Number.isInteger(item.qty) && item.qty > 0
-      && (item.productId || (checkout?.can_enter_manual_rate ?? checkout?.can_override))
+    && items.length > 0 && validLines && items.every(item => (item.productId || (checkout?.can_enter_manual_rate ?? checkout?.can_override))
       && (!item.override || (checkout?.can_override && item.override.amount && item.override.reason.trim())));
   const transport = {
     transportation_mode: details.transportMode.trim() || null,
@@ -294,10 +213,42 @@ export function Billing() {
   }) : null;
   const { quote, error: quoteError, stalePayable, refresh: refreshQuote } = useAuthoritativeQuote(quoteInput, checkoutOperation);
   const quotedTotals = quote ? quoteTotals(quote.breakdown) : undefined;
-  const totals = active ? quotedTotals : computeInvoiceTotals(items, customerMode === "existing" && !!selectedCustomer?.stateCode && selectedCustomer.stateCode !== JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").gst?.stateCode);
+  const sellerState = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").gst?.stateCode ?? "32";
+  const interstate = customerMode === "existing" && !!selectedCustomer?.stateCode && selectedCustomer.stateCode !== sellerState;
+  const totals = active ? quotedTotals : computeInvoiceTotals(items, interstate);
   const displayedItems = active ? quoteItems(items, quote?.breakdown) : items;
-  const canSave = !!checkout && !checkout.checkout_blocked && !isSaving && !recovery && (!active || !!quote);
-  const shownDetails = quote ? { ...details, placeOfSupply: quote.breakdown.calculation.tax_context.place_of_supply } : details;
+  const supportedPayment = paymentMethod === "cash" || paymentMethod === "upi";
+  const busy = isSaving || !!recovery;
+  const checkoutBlockMessage = checkout?.issues?.includes("replica_set_required")
+    ? "Invoice saving requires MongoDB configured as a replica set. Use Save Draft to keep this bill."
+    : checkout?.issues?.includes("primary_required")
+      ? "MongoDB has no writable primary for invoice saving. Use Save Draft to keep this bill."
+      : "Invoice saving is temporarily unavailable. Check Settings → Billing & Pricing.";
+  const canSave = !!checkout && !checkout.checkout_blocked && !busy && !editor && !isPrinting
+    && items.length > 0 && validLines && supportedPayment && (!active || !!quote);
+  const isUuid = (id?: string) => !!id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const legacyDraft = {
+    ...transport,
+    invoice_date: details.invoiceDate || todayDate(),
+    status: paymentMethod === "credit" ? "Credit" : "Paid",
+    customer_id: customerMode === "existing" && isUuid(selectedCustomer?.id) ? selectedCustomer!.id : null,
+    customer_name: customerMode === "walkin" ? walkinName : selectedCustomer?.name || "Walk-In",
+    customer_phone: customerMode === "walkin" ? walkinPhone || null : selectedCustomer?.phone || null,
+    customer_address: customerMode === "existing" ? selectedCustomer?.address || null : null,
+    customer_gstin: customerMode === "existing" ? selectedCustomer?.gstin || null : null,
+    customer_state: customerMode === "existing" ? selectedCustomer?.state || null : null,
+    customer_state_code: customerMode === "existing" ? selectedCustomer?.stateCode || null : null,
+    payment_method: paymentMethod,
+    items: items.map(item => ({
+      product_id: isUuid(item.productId) ? item.productId : null,
+      description: item.description,
+      hsn: item.hsn || "0000",
+      qty: item.qty,
+      unit: item.unit || "pcs",
+      rate: item.rate,
+      gst_rate: item.gstRate ?? 18,
+    })),
+  };
   const filteredCustomers = customers.filter(
     c =>
       (c.name ?? "").toLowerCase().includes(customerSearch.toLowerCase()) ||
@@ -319,28 +270,35 @@ export function Billing() {
     handleSelectCustomer(c);
   };
 
-  const handleAddItem = () => setItems(prev => [...prev, newItem()]);
-  const handleRemoveItem = (id: string) => setItems(prev => prev.filter(i => i.id !== id));
-  const handleUpdateItem = (id: string, field: keyof InvoiceItem, value: string | number) => {
-    setItems(prev => prev.map(i => i.id === id ? { ...i, [field]: value,
-      ...(active && field === "description" ? { productId: undefined, override: undefined } : {}) } : i));
+  const startProduct = (product: Product) => {
+    const settings = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}");
+    const gstRate = product.gstRate ?? 18;
+    const legacyRate = settings.productDefaults?.priceIncludesGST
+      ? Number((product.price / (1 + gstRate / 100)).toFixed(4)) : product.price;
+    setEditor({ isNew: true, item: {
+      ...newItem(), productId: product.id, description: product.name, hsn: product.hsn,
+      rate: active ? 0 : legacyRate, unit: product.unit || "pcs", gstRate,
+    } });
   };
-  const handleOverride = (id: string, override?: PriceOverride) => {
-    setItems(prev => prev.map(item => item.id === id ? { ...item, override } : item));
+
+  const closeEditor = () => {
+    setEditor(undefined);
+    productSearchRef.current?.focus();
   };
-  const handleSelectProduct = (itemId: string, product: Product) => {
-    setItems(prev => prev.map(i =>
-      i.id === itemId
-        ? { ...i, productId: product.id, description: product.name, hsn: product.hsn, rate: active ? 0 : (() => { const s = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}"); return s.productDefaults?.priceIncludesGST ? Number((product.price / (1 + (product.gstRate ?? 18) / 100)).toFixed(4)) : product.price; })(), unit: product.unit || "pcs", gstRate: product.gstRate ?? 18, override: undefined }
-        : i
-    ));
+
+  const confirmItem = (item: InvoiceItem) => {
+    if (!editor) return;
+    const { quoted, amounts, ...line } = item;
+    setItems(previous => editor.isNew ? [...previous, line] : previous.map(row => row.id === line.id ? line : row));
+    closeEditor();
   };
 
   const clearInvoice = () => {
     setSelectedCustomer(null);
     setWalkinName("");
     setWalkinPhone("");
-    setItems([newItem()]);
+    setItems([]);
+    setEditor(undefined);
     setPaymentMethod("cash");
     setAttemptId(crypto.randomUUID());
     setCheckoutOperation(operationId());
@@ -365,7 +323,7 @@ export function Billing() {
   const validate = () => {
     const custOk = customerMode === "walkin" ? !!walkinName.trim() : !!selectedCustomer;
     if (!custOk) { toast.error("Please select or enter a customer"); return false; }
-    if (items.some(i => !i.description.trim())) { toast.error("All product rows must have a description"); return false; }
+    if (!items.length || items.some(i => !i.description.trim())) { toast.error("Add at least one item with a description"); return false; }
     return true;
   };
 
@@ -449,7 +407,7 @@ export function Billing() {
     } finally { setIsSaving(false); }
   };
 
-  const handleSaveInvoice = async (printAfter = false) => {
+  const handleSaveInvoice = async () => {
     if (!canSave || !totals || !validate()) return;
     setIsSaving(true);
     const operation = active ? checkoutOperation : operationId();
@@ -471,34 +429,13 @@ export function Billing() {
         saved = outcome.invoice;
         clearRecovery();
       } else {
-      const isUuid = (id?: string) => !!id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-
       const payload = {
-        ...transport,
-        invoice_date: details.invoiceDate || todayDate(),
-        status: paymentMethod === "credit" ? "Credit" : "Paid",
-        customer_id: customerMode === "existing" && isUuid(selectedCustomer?.id) ? selectedCustomer!.id : null,
-        customer_name: customerMode === "walkin" ? walkinName : (selectedCustomer?.name || "Walk-In"),
-        customer_phone: customerMode === "walkin" ? (walkinPhone || null) : (selectedCustomer?.phone || null),
-        customer_address: customerMode === "existing" ? (selectedCustomer?.address || null) : null,
-        customer_gstin: customerMode === "existing" ? (selectedCustomer?.gstin || null) : null,
-        customer_state: customerMode === "existing" ? (selectedCustomer?.state || null) : null,
-        customer_state_code: customerMode === "existing" ? (selectedCustomer?.stateCode || null) : null,
+        ...legacyDraft,
         subtotal: totals.totalTaxable,
         cgst: totals.totalCGST,
         sgst: totals.totalSGST,
         igst: totals.totalIGST,
         total: totals.grandTotal,
-        payment_method: paymentMethod,
-        items: items.map(item => ({
-          product_id: isUuid(item.productId) ? item.productId : null,
-          description: item.description,
-          hsn: item.hsn || "0000",
-          qty: item.qty,
-          unit: item.unit || "pcs",
-          rate: item.rate,
-          gst_rate: item.gstRate ?? 18,
-        })),
       };
 
       reportEvent("frontend.invoice_save", {stage: "invoice", outcome: "requested", operation});
@@ -525,14 +462,12 @@ export function Billing() {
     if (active) acknowledgeReceipt(attemptId);
     clearInvoice();
     let behavior: string | undefined;
-    if (!printAfter) {
-      try {
-        behavior = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").print?.printBehavior;
-      } catch {
-        reportEvent("frontend.print_failed", {stage: "invoice", reason: "settings", operation});
-      }
+    try {
+      behavior = JSON.parse(localStorage.getItem("shopmanager_settings") || "{}").print?.printBehavior;
+    } catch {
+      reportEvent("frontend.print_failed", {stage: "invoice", reason: "settings", operation});
     }
-    if (printAfter || behavior === "auto" || (behavior === "ask" && confirm("Invoice saved. Print it now?"))) {
+    if (behavior === "auto" || (behavior === "ask" && confirm("Invoice saved. Print it now?"))) {
       let printing = false;
       const printToast = `invoice-print-${saved.id}`;
       const printSavedInvoice = async () => {
@@ -560,76 +495,68 @@ export function Billing() {
     }
   };
 
-  const handlePrint = () => {
-    if (!validate()) return;
-    return handleSaveInvoice(true);
-
+  const handlePrintDraft = async () => {
+    if (isPrinting || busy || editor || !items.length || !validLines || (active && (!quote || !quoteInput))) return;
+    setIsPrinting(true);
+    const operation = operationId();
+    try {
+      const body = active && quote && quoteInput
+        ? { invoice_no: "DRAFT", quote: { sale: JSON.parse(quoteInput), quote_ref: quote.quote_ref } }
+        : { invoice_no: "DRAFT", draft: {
+            ...legacyDraft, customer_name: legacyDraft.customer_name.trim() || "Walk-In",
+          } };
+      const document: Blob = await fetchApi(`/templates/billing/preview?template_type=${outputMode}`, {
+        method: "POST", body, timeoutMs: 25000, operation, responseType: "blob",
+      });
+      await printInvoiceDocument(document, { draft: true, operation });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not print the draft");
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
-  // ── Render ─────────────────────────────────────────────────────────────
+  const canManual = !active || !!(checkout?.can_enter_manual_rate ?? checkout?.can_override);
+  const canPrintDraft = !!checkout && !busy && !isPrinting && !editor && items.length > 0 && validLines
+    && (!active || !!quote);
+  const totalsRows = totals ? [
+    { label: "Taxable Amount", amount: totals.totalTaxable },
+    ...(quotedTotals?.discount ? [{ label: "Pre-tax discount included", amount: quotedTotals.discount }] : []),
+    { label: "CGST", amount: totals.totalCGST },
+    { label: "SGST", amount: totals.totalSGST },
+    ...(totals.totalIGST ? [{ label: "IGST", amount: totals.totalIGST }] : []),
+  ] : [];
+
   return (
-    <div className="flex flex-col h-full overflow-hidden bg-slate-100">
-
-      {/* ── Output Mode Selector ────────────────────────────────────────── */}
-      <div className="flex items-center gap-3 px-4 py-2.5 bg-white border-b border-slate-200 flex-shrink-0">
-        <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Invoice Output:</span>
-        <div className="flex rounded-lg border border-slate-200 overflow-hidden">
-          <button
-            onClick={() => setOutputMode("a4")}
-            className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold transition-colors ${outputMode === "a4" ? "bg-blue-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"}`}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            A4 GST Invoice
-          </button>
-          <button
-            onClick={() => setOutputMode("thermal")}
-            className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold transition-colors border-l border-slate-200 ${outputMode === "thermal" ? "bg-blue-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"}`}
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Thermal Receipt
-          </button>
-        </div>
-        <span className="ml-auto text-xs text-slate-400">
-          {outputMode === "a4" ? "Full GST invoice for business customers" : "80mm thermal receipt for walk-in customers"}
-        </span>
-        {isOffline && (
-          <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">Offline Mode – Showing Cached Data</span>
-        )}
-      </div>
-
-      {/* ── Main Split Area ─────────────────────────────────────────────── */}
-      <div
-        ref={splitContainerRef}
-        className="flex flex-1 min-h-0 p-3"
-        style={{ gap: 0 }}
-      >
-
-        {/* ════════════════════════════════════════════════════════════════
-            LEFT PANEL — Invoice Form
-        ════════════════════════════════════════════════════════════════ */}
-        <div
-          className="flex flex-col bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex-shrink-0"
-          style={{ width: leftPanelPx !== null ? `${leftPanelPx}px` : "52%" }}
-        >
-          {/* Panel header */}
-          <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <Calculator className="w-4 h-4 text-blue-600" />
-              <span className="text-sm font-bold text-slate-800">New Invoice</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-bold text-slate-600 font-mono">{details.invoiceNo}</span>
-              <span className="text-xs text-slate-400">
-                {details.invoiceDate ? new Date(details.invoiceDate + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : ""}
-              </span>
-            </div>
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-slate-100 min-[1080px]:overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-3 py-2">
+        <h1 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+          <Calculator className="h-4 w-4 text-blue-600" />New Invoice
+        </h1>
+        <span className="font-mono text-xs font-semibold text-slate-600">{details.invoiceNo}</span>
+        <span className="text-xs text-slate-500">{details.invoiceDate
+          ? new Date(details.invoiceDate + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : ""}</span>
+        {loadErrors.length > 0 && <p role="status" className="text-xs font-medium text-amber-800">
+          Could not load {loadErrors.join(" and ").toLowerCase()}.{" "}
+          <button type="button" className="underline" onClick={() => setCatalogReload(value => value + 1)}>Retry</button>
+        </p>}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="flex overflow-hidden rounded-md border border-slate-200" role="group" aria-label="Invoice output">
+            {([{ mode: "a4", label: "A4 GST Invoice", icon: FileText }, { mode: "thermal", label: "Thermal Receipt", icon: Printer }] as const)
+              .map(({ mode, label, icon: Icon }) => (
+                <button type="button" key={mode} aria-pressed={outputMode === mode} disabled={busy || isPrinting}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold ${outputMode === mode ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  onClick={() => { outputChosen.current = true; setOutputMode(mode); }}><Icon className="h-3.5 w-3.5" />{label}</button>
+              ))}
           </div>
-
-          {/* Scrollable form body */}
+          <button type="button" className={FOOTER_BUTTON} disabled={busy || isPrinting} onClick={handleClear}><X className="h-3.5 w-3.5" />Clear</button>
+        </div>
+      </div>
           {(checkoutError || checkout?.checkout_blocked || recovery || unresolved.length > 0) &&
             <section className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs text-slate-800" aria-label="Checkout recovery">
               {checkoutError && <p role="alert">{checkoutError} <button className="font-semibold underline" onClick={retryCheckout}>Retry</button></p>}
-              {checkout?.checkout_blocked && <p role="alert">Checkout is temporarily unavailable. Your cart is preserved. Check Settings → Billing &amp; Pricing or <button className="font-semibold underline" onClick={retryCheckout}>retry the availability check</button>.</p>}
+              {checkout?.checkout_blocked && <p role="alert">{checkoutBlockMessage}{" "}
+                <button className="font-semibold underline" onClick={retryCheckout}>Retry checkout check</button></p>}
               {recovery && <div className="flex flex-wrap items-center gap-2" role="status">
                 <span>{recoveryMessage || "Checking the previous save keeps this sale from being submitted twice."}</span>
                 <button className="font-semibold underline" disabled={isSaving} onClick={() => void resolveCheckout(recovery)}>Check previous save</button>
@@ -643,13 +570,12 @@ export function Billing() {
                   onClick={() => { setRecovery(id); setCanAbandon(false); setCanResume(false); void resolveCheckout(id); }}>Check status</button>
               </p>)}
             </section>}
-          <fieldset disabled={!!recovery || isSaving} className="flex-1 min-w-0 overflow-y-auto">
 
-            {/* ── Section 1: Invoice Details (collapsible) ── */}
+      <fieldset disabled={busy} className="grid min-w-0 shrink-0 items-start border-b border-slate-200 bg-white min-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
             <div className="border-b border-slate-100">
               <button
                 onClick={() => setShowDetailsSection(v => !v)}
-                className="w-full flex items-center justify-between px-5 py-2.5 hover:bg-slate-50 transition-colors"
+                className="w-full flex items-center justify-between px-3 py-2 hover:bg-slate-50 transition-colors"
               >
                 <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Invoice Details</span>
                 <div className="flex items-center gap-2">
@@ -677,7 +603,7 @@ export function Billing() {
                     transition={{ duration: 0.18 }}
                     className="overflow-hidden"
                   >
-                    <div className="px-5 pb-4 grid grid-cols-3 gap-3">
+                    <div className="px-3 pb-2 grid grid-cols-2 min-[1350px]:grid-cols-3 gap-2">
                       {[
                         { key: "invoiceDate" as const, label: "Invoice Date", type: "date" },
                         { key: "placeOfSupply" as const, label: "Place of Supply", type: "text", placeholder: "Kerala" },
@@ -705,7 +631,7 @@ export function Billing() {
             </div>
 
             {/* ── Section 2: Customer ── */}
-            <div className="px-5 py-4 border-b border-slate-100 space-y-3">
+            <div className="px-3 py-2 space-y-1.5 min-w-0">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Customer</span>
                 <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -794,14 +720,14 @@ export function Billing() {
                           transition={{ duration: 0.15 }}
                           className="overflow-hidden"
                         >
-                          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 relative">
+                          <div className="bg-blue-50 border border-blue-200 rounded-md px-2 py-1.5 relative">
                             <button
                               onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); }}
                               className="absolute top-2 right-2 p-0.5 text-slate-400 hover:text-slate-600 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
-                            <div className="pr-5 space-y-1">
+                            <div className="pr-5 flex flex-wrap items-start gap-x-3 gap-y-1">
                               <div className="flex items-center gap-1.5">
                                 <User className="w-3 h-3 text-blue-500 flex-shrink-0" />
                                 <span className="text-xs font-bold text-slate-800">{selectedCustomer.name}</span>
@@ -873,275 +799,85 @@ export function Billing() {
               </AnimatePresence>
             </div>
 
-            {/* ── Section 3: Products ── */}
-            <div className="px-5 py-4 border-b border-slate-100">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Products / Services</span>
-                <span className="text-[10px] text-slate-400">{items.length} item{items.length !== 1 ? "s" : ""}</span>
+
+      </fieldset>
+
+      {active && <fieldset disabled={busy} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700">
+        <label className="flex items-center gap-1.5">Pricing profile
+          <select className="rounded-md border border-slate-200 bg-white px-2 py-1"
+            value={profileId} onChange={event => setProfileId(event.target.value)}>
+            <option value="">Catalog</option>
+            {profileId && !checkout?.profiles.some(profile => profile.id === profileId) && <option value={profileId} disabled>Profile unavailable</option>}
+            {checkout?.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5">Place of supply
+          <select className="rounded-md border border-slate-200 bg-white px-2 py-1"
+            value={supply} onChange={event => setSupply(event.target.value === "customer_delivery" ? "customer_delivery" : "store")}>
+            <option value="store">Collected at this shop</option>
+            <option value="customer_delivery">Deliver to customer address</option>
+          </select>
+        </label>
+      </fieldset>}
+
+      <div className="grid gap-2 p-2 min-[1080px]:min-h-0 min-[1080px]:flex-1 min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <div className="grid min-h-0 min-w-0 rounded-md border border-slate-200 bg-white">
+          <ProductCatalog products={products} disabled={busy} editing={!!editor} canAddManual={canManual}
+            searchRef={productSearchRef} onAdd={startProduct} onManual={() => setEditor({ isNew: true, item: newItem() })} />
+        </div>
+        <section aria-label="Cart" className="flex min-h-0 min-w-0 flex-col rounded-md border border-slate-200 bg-white">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-3 py-2">
+            <h2 className="text-sm font-bold text-slate-800">Cart</h2>
+            <span className="text-xs text-slate-500">{items.length} {items.length === 1 ? "item" : "items"}</span>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {editor && <CartItemEditor key={editor.item.id} editor={editor} authoritative={active} disabled={busy}
+              canOverride={checkout?.can_override} canEnterManualRate={canManual} onCancel={closeEditor} onConfirm={confirmItem} />}
+            <CartLines items={displayedItems} authoritative={active} disabled={busy || !!editor}
+              onEdit={item => setEditor({ isNew: false, item })} onRemove={id => setItems(previous => previous.filter(item => item.id !== id))} />
+          </div>
+          <div className="shrink-0 border-t border-slate-200">
+            {active && !totals && <div className="px-3 py-2 text-xs text-slate-600" role="status">
+              {quoteError ? <>{quoteError} <button className="font-semibold underline" onClick={refreshQuote}>Refresh quote</button></>
+                : readyToQuote ? "Updating quote…" : "Select a customer, place of supply and valid items to get a quote."}
+              {stalePayable && <p className="mt-1">Previous quote {fmt(Number(stalePayable))} · out of date</p>}
+            </div>}
+            {totals && <div aria-label="Invoice Summary" className="bg-slate-50 px-3 py-2">
+              <dl className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-slate-600">
+                {totalsRows.map(({ label, amount }) => <div key={label} className="flex items-baseline gap-1">
+                  <dt>{label}</dt><dd className="font-medium tabular-nums">{fmt(amount)}</dd>
+                </div>)}
+                <div className="ml-auto flex items-baseline gap-1.5 font-bold text-slate-900">
+                  <dt>Grand Total</dt><dd className="text-base tabular-nums text-blue-700">{fmt(totals.grandTotal)}</dd>
+                </div>
+              </dl>
+              {(quotedTotals?.amountInWords || totals.grandTotal > 0) && <p className="mt-0.5 text-[10px] italic text-slate-500">
+                {quotedTotals?.amountInWords ?? numberToWords(totals.grandTotal)}
+              </p>}
+            </div>}
+            {!validLines && <p role="status" className="px-3 pt-2 text-xs text-amber-800">Review cart items with missing descriptions or invalid quantities, rates, or GST.</p>}
+            {!supportedPayment && <p role="status" className="px-3 pt-2 text-xs text-amber-800">This draft uses {paymentMethod === "bank" ? "Bank Transfer" : "Credit"}. Select Cash or UPI before saving the invoice.</p>}
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 px-3 py-2">
+              <div role="group" aria-label="Payment method" className="flex gap-1">
+                {PAYMENT_OPTIONS.map(({ id, label, icon: Icon }) => (
+                  <button type="button" key={id} aria-pressed={paymentMethod === id} onClick={() => setPaymentMethod(id)} disabled={busy}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold disabled:opacity-50 ${paymentMethod === id
+                      ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-blue-50"}`}>
+                    <Icon className="h-3.5 w-3.5" />{label}
+                  </button>
+                ))}
               </div>
-              {active && <div className="mb-3 grid grid-cols-2 gap-3 text-xs text-slate-700">
-                <label>Pricing profile<select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
-                  value={profileId} onChange={event => setProfileId(event.target.value)}>
-                  <option value="">Catalog</option>
-                  {profileId && !checkout?.profiles.some(profile => profile.id === profileId) && <option value={profileId} disabled>Profile unavailable</option>}
-                  {checkout?.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-                </select></label>
-                <label>Place of supply<select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
-                  value={supply} onChange={event => setSupply(event.target.value === "customer_delivery" ? "customer_delivery" : "store")}>
-                  <option value="store">Collected at this shop</option><option value="customer_delivery">Deliver to customer address</option>
-                </select></label>
-              </div>}
-              <ProductTable
-                items={displayedItems}
-                products={products}
-                onAdd={handleAddItem}
-                onRemove={handleRemoveItem}
-                onUpdate={handleUpdateItem}
-                onSelectProduct={handleSelectProduct}
-                authoritative={active}
-                canOverride={checkout?.can_override}
-                canEnterManualRate={checkout?.can_enter_manual_rate ?? checkout?.can_override}
-                onOverride={handleOverride}
-              />
-            </div>
-
-            {/* ── Section 4: GST Summary + Payment ── */}
-            <div className="px-5 py-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-slate-50 rounded-lg border border-slate-200 overflow-hidden">
-                  <div className="px-3 py-2 border-b border-slate-200 bg-white">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Invoice Summary</span>
-                  </div>
-                  {active && !totals && <div className="px-3 py-2 text-xs text-slate-600" role="status">
-                    {quoteError ? <>{quoteError} <button className="font-semibold underline" onClick={refreshQuote}>Refresh quote</button></>
-                      : readyToQuote ? "Updating quote…" : "Select a customer, place of supply and valid items to get a quote."}
-                    {stalePayable && <p className="mt-1">Previous quote {fmt(Number(stalePayable))} · out of date</p>}
-                  </div>}
-                  {totals && <>
-                  <div className="px-3 py-2 space-y-1.5">
-                    {[
-                      { label: "Taxable Amount", value: fmt(totals.totalTaxable) },
-                      ...(quotedTotals?.discount ? [{ label: "Pre-tax discount included", value: fmt(quotedTotals.discount) }] : []),
-                      { label: "CGST", value: fmt(totals.totalCGST) },
-                      { label: "SGST", value: fmt(totals.totalSGST) },
-                      ...(totals.totalIGST ? [{ label: "IGST", value: fmt(totals.totalIGST) }] : []),
-                    ].map(({ label, value }) => (
-                      <div key={label} className="flex justify-between text-xs text-slate-600">
-                        <span>{label}</span>
-                        <span className="font-medium tabular-nums">{value}</span>
-                      </div>
-                    ))}
-                    <div className="flex justify-between pt-1.5 border-t border-slate-300 text-sm font-bold text-slate-900">
-                      <span>Grand Total</span>
-                      <span className="text-blue-700 tabular-nums">{fmt(totals.grandTotal)}</span>
-                    </div>
-                  </div>
-                  {(quotedTotals?.amountInWords || totals.grandTotal > 0) && (
-                    <div className="px-3 py-2 border-t border-slate-200 bg-white">
-                      <p className="text-[9px] text-slate-400 italic leading-tight">
-                        {quotedTotals?.amountInWords ?? numberToWords(totals.grandTotal)}
-                      </p>
-                    </div>
-                  )}
-                  </>}
-                </div>
-
-                <div className="bg-slate-50 rounded-lg border border-slate-200 overflow-hidden">
-                  <div className="px-3 py-2 border-b border-slate-200 bg-white">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Payment Method</span>
-                  </div>
-                  <div className="p-2 grid grid-cols-2 gap-1.5">
-                    {PAYMENT_OPTIONS.map(({ id, label, icon: Icon }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPaymentMethod(id)}
-                        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-semibold transition-all ${
-                          paymentMethod === id
-                            ? "bg-blue-600 text-white border-blue-600"
-                            : "bg-white text-slate-600 border-slate-200 hover:border-blue-300 hover:bg-blue-50"
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 flex-shrink-0" />
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <button type="button" onClick={handleSaveDraft} disabled={busy || !!editor} className={FOOTER_BUTTON}><Save className="h-3.5 w-3.5" />Save Draft</button>
+                <button type="button" onClick={() => void handlePrintDraft()} disabled={!canPrintDraft} className={FOOTER_BUTTON}><Printer className="h-3.5 w-3.5" />{isPrinting ? "Printing draft…" : "Print Draft"}</button>
+                <button type="button" onClick={() => void handleSaveInvoice()} disabled={!canSave}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+                  <FileCheck className="h-3.5 w-3.5" />Save Invoice
+                </button>
               </div>
             </div>
-          </fieldset>
-
-          {/* ── Action Bar ── */}
-          <div className="flex items-center gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50 flex-shrink-0">
-            <button onClick={handleClear} disabled={isSaving || !!recovery} className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors disabled:opacity-50">
-              <X className="w-3.5 h-3.5" />
-              Clear
-            </button>
-            <button onClick={handleSaveDraft} disabled={isSaving || !!recovery} className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors disabled:opacity-50">
-              <Save className="w-3.5 h-3.5" />
-              Save Draft
-            </button>
-            <div className="flex-1" />
-            <button onClick={() => handleSaveInvoice()} disabled={!canSave} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm disabled:opacity-50">
-              <FileCheck className="w-3.5 h-3.5" />
-              Save Invoice
-            </button>
-            <button onClick={handlePrint} disabled={!canSave} className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm disabled:opacity-50">
-              <Printer className="w-3.5 h-3.5" />
-              {outputMode === "thermal" ? "Print Receipt" : "Print A4"}
-            </button>
           </div>
-        </div>
-
-        {/* ════════════════════════════════════════════════════════════════
-            DRAG DIVIDER
-        ════════════════════════════════════════════════════════════════ */}
-        <div
-          onMouseDown={startPanelDrag}
-          className="w-3 flex-shrink-0 cursor-col-resize flex items-center justify-center group/divider select-none mx-1"
-        >
-          <div className="w-0.5 h-16 bg-slate-300 rounded-full group-hover/divider:bg-blue-400 group-hover/divider:h-24 transition-all duration-150" />
-        </div>
-
-        {/* ════════════════════════════════════════════════════════════════
-            RIGHT PANEL — Live Preview
-        ════════════════════════════════════════════════════════════════ */}
-        <div className="flex flex-col rounded-xl border border-slate-300 overflow-hidden bg-slate-200 shadow-sm flex-1 min-w-0">
-
-          {/* Preview header */}
-          <div className="flex items-center justify-between px-4 py-2.5 bg-slate-100 border-b border-slate-300 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              {outputMode === "a4" ? (
-                <FileText className="w-4 h-4 text-blue-600" />
-              ) : (
-                <Printer className="w-4 h-4 text-blue-600" />
-              )}
-              <span className="text-xs font-bold text-slate-700">
-                {outputMode === "a4" ? "A4 GST Invoice Preview" : "Thermal Receipt Preview"}
-              </span>
-              <span className="px-2 py-0.5 bg-blue-100 text-blue-700 text-[10px] font-semibold rounded-full">Live</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button title="Download PDF" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-500 hover:text-slate-700 hover:bg-slate-50 transition-colors shadow-sm">
-                <Download className="w-3.5 h-3.5" />
-              </button>
-              <button onClick={handlePrint} disabled={!canSave} title="Print" className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-500 hover:text-slate-700 hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-50">
-                <Printer className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* ── Zoom Controls ── */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex-shrink-0">
-            <button
-              onClick={() => stepZoom(-25)}
-              disabled={zoom <= 50}
-              title="Zoom Out"
-              className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-
-            <select
-              value={ZOOM_PRESETS.includes(zoom) ? zoom : "custom"}
-              onChange={e => setZoom(Number(e.target.value))}
-              className="px-2 py-0.5 text-xs font-mono font-semibold text-slate-700 bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-blue-400 cursor-pointer"
-            >
-              {ZOOM_PRESETS.map(z => (
-                <option key={z} value={z}>{z}%</option>
-              ))}
-              {!ZOOM_PRESETS.includes(zoom) && (
-                <option value="custom" disabled>{zoom}%</option>
-              )}
-            </select>
-
-            <button
-              onClick={() => stepZoom(25)}
-              disabled={zoom >= 200}
-              title="Zoom In"
-              className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-
-            <div className="w-px h-4 bg-slate-300 mx-0.5" />
-
-            <button
-              onClick={handleFitWidth}
-              title="Fit to Width"
-              className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200 rounded transition-colors"
-            >
-              <Maximize2 className="w-3 h-3" />
-              Fit Width
-            </button>
-
-            <button
-              onClick={handleFitPage}
-              title="Fit to Page"
-              className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200 rounded transition-colors"
-            >
-              Fit Page
-            </button>
-
-            <button
-              onClick={() => setZoom(100)}
-              title="Reset zoom to 100%"
-              className="px-2 py-0.5 text-[10px] font-semibold text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded transition-colors ml-auto"
-            >
-              Reset
-            </button>
-          </div>
-
-          {/* Preview area with zoom applied */}
-          <div
-            ref={previewScrollRef}
-            className="flex-1 overflow-auto py-6 px-6"
-          >
-            {active && !quote ? <p role="status" className="rounded-lg bg-white p-4 text-sm text-slate-600">The invoice preview appears after the quote is verified.</p> : <AnimatePresence mode="wait">
-              {outputMode === "a4" ? (
-                <motion.div
-                  key="a4"
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.2 }}
-                  style={{ zoom: `${zoom}%`, width: "fit-content", margin: "0 auto" }}
-                >
-                  <InvoicePreviewA4
-                    details={shownDetails}
-                    customer={selectedCustomer}
-                    walkinName={walkinName}
-                    walkinPhone={walkinPhone}
-                    isWalkin={customerMode === "walkin"}
-                    items={displayedItems}
-                    quotedTotals={quotedTotals}
-                  />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="thermal"
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.2 }}
-                  style={{ zoom: `${zoom}%`, width: "fit-content", margin: "0 auto" }}
-                >
-                  <InvoicePreviewThermal
-                    details={shownDetails}
-                    customer={selectedCustomer}
-                    walkinName={walkinName}
-                    walkinPhone={walkinPhone}
-                    isWalkin={customerMode === "walkin"}
-                    items={displayedItems}
-                    quotedTotals={quotedTotals}
-                    paymentMethod={paymentMethod}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>}
-          </div>
-        </div>
+        </section>
       </div>
 
       {/* New Customer Modal */}

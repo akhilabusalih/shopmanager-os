@@ -10,8 +10,10 @@ import {
   FileText,
   Settings,
   Store,
+  Power,
 } from "lucide-react";
 import { motion } from "motion/react";
+import { PowerDialog } from "./PowerDialog";
 
 const navigationItems = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, path: "/" },
@@ -31,7 +33,9 @@ export function Sidebar() {
   const navigate = useNavigate();
   const location = useLocation();
   const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const [showPower, setShowPower] = useState(false);
   const dragging = useRef(false);
+  const powerButton = useRef<HTMLButtonElement>(null);
 
   const isActive = (path: string) => {
     if (path === "/") return location.pathname === "/";
@@ -113,8 +117,22 @@ export function Sidebar() {
         </div>
       </nav>
 
-      {/* Settings */}
-      <div className="p-2">
+      <div className="shrink-0 space-y-1 p-2">
+        <button
+          ref={powerButton}
+          type="button"
+          onClick={() => setShowPower(true)}
+          aria-label="Power"
+          aria-haspopup="dialog"
+          aria-expanded={showPower}
+          title="Power options"
+          className="group flex w-full items-center justify-center gap-3 rounded-lg px-2 py-1.5 text-slate-700 hover:bg-red-50 hover:text-red-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500 md:justify-start"
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-700 ring-1 ring-red-200 group-hover:bg-red-100">
+            <Power aria-hidden="true" className="h-4 w-4" strokeWidth={2.5} />
+          </span>
+          <span className="hidden text-sm font-medium md:inline">Power</span>
+        </button>
         <button
           onClick={() => navigate("/settings")}
           aria-current={location.pathname === "/settings" ? "page" : undefined}
@@ -132,6 +150,11 @@ export function Sidebar() {
           <span className="hidden text-sm font-medium md:inline">Settings</span>
         </button>
       </div>
+
+      {showPower && <PowerDialog onClose={() => {
+        setShowPower(false);
+        powerButton.current?.focus();
+      }} />}
 
       {/* Resize handle — drag this edge to resize */}
       <div

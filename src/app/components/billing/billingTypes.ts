@@ -17,11 +17,11 @@ export interface Customer {
 }
 
 export interface Product {
+  code?: string;
   id: string;
   name: string;
   hsn: string;
   price: number;
-  stock: number;
   unit?: string;
   gstRate?: number;
 }
@@ -49,24 +49,48 @@ export interface InvoiceDetails {
   vehicleNumber: string;
 }
 
+function decimalParts(value: number) {
+  const [decimal, exponent = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = decimal.split(".");
+  const scale = fraction.length - Number(exponent);
+  const digits = BigInt(whole + fraction);
+  return scale < 0 ? [digits * 10n ** BigInt(-scale), 1n] : [digits, 10n ** BigInt(scale)];
+}
+
+function roundHalfUp(numerator: bigint, denominator: bigint) {
+  return (numerator + denominator / 2n) / denominator;
+}
+
+function linePaise(item: InvoiceItem) {
+  if (![item.qty, item.rate, item.gstRate].every(value => Number.isFinite(value) && value >= 0)) {
+    return { taxable: 0n, taxHalf: 0n };
+  }
+  const [quantity, quantityScale] = decimalParts(item.qty);
+  const [rate, rateScale] = decimalParts(item.rate);
+  const [gst, gstScale] = decimalParts(item.gstRate);
+  const base = quantity * rate;
+  const scale = quantityScale * rateScale;
+  // The server rounds taxable value and each GST half independently from the original base.
+  return { taxable: roundHalfUp(base * 100n, scale), taxHalf: roundHalfUp(base * gst, scale * gstScale * 2n) };
+}
+
 export function computeItemTotals(item: InvoiceItem) {
-  const round = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
-  const taxable = round(item.qty * item.rate);
-  const gstAmount = taxable * (item.gstRate / 100);
-  const cgst = round(gstAmount / 2);
-  const sgst = cgst;
-  return { taxable, cgst, sgst, amount: round(taxable + cgst + sgst) };
+  const { taxable, taxHalf } = linePaise(item);
+  const component = Number(taxHalf) / 100;
+  return { taxable: Number(taxable) / 100, cgst: component, sgst: component, amount: Number(taxable + 2n * taxHalf) / 100 };
 }
 
 export function computeInvoiceTotals(items: InvoiceItem[], interstate = false) {
-  let totalTaxable = 0;
-  let totalCGST = 0;
-  let totalSGST = 0;
+  let taxable = 0n;
+  let taxHalf = 0n;
   for (const item of items) {
-    const t = computeItemTotals(item);
-    totalTaxable += t.taxable;
-    totalCGST += t.cgst;
-    totalSGST += t.sgst;
+    const amounts = linePaise(item);
+    taxable += amounts.taxable;
+    taxHalf += amounts.taxHalf;
   }
-  return { totalTaxable, totalCGST: interstate ? 0 : totalCGST, totalSGST: interstate ? 0 : totalSGST, totalIGST: interstate ? totalCGST + totalSGST : 0, grandTotal: Math.round((totalTaxable + totalCGST + totalSGST) * 100) / 100 };
+  const component = Number(taxHalf) / 100;
+  return {
+    totalTaxable: Number(taxable) / 100, totalCGST: interstate ? 0 : component, totalSGST: interstate ? 0 : component,
+    totalIGST: interstate ? Number(2n * taxHalf) / 100 : 0, grandTotal: Number(taxable + 2n * taxHalf) / 100,
+  };
 }

@@ -20,6 +20,13 @@ test('rounded invoice components agree and interstate tax is isolated', () => {
   assert.equal(invoice.totalIGST, 0.1);
   assert.equal(invoice.grandTotal, 0.6);
 });
+test('legacy cart rounds the taxable base and GST halves independently', () => {
+  const item = {id:'1', description:'Paper', hsn:'4819', qty:1, rate:100.055, unit:'pcs', gstRate:18};
+  assert.deepEqual(computeItemTotals(item), {taxable:100.06, cgst:9, sgst:9, amount:118.06});
+  const taxableTie = {...item, rate:0.055};
+  assert.deepEqual(computeItemTotals(taxableTie), {taxable:0.06, cgst:0, sgst:0, amount:0.06});
+  assert.equal(computeInvoiceTotals([item, taxableTie], true).grandTotal, 118.12);
+});
 test('plain-text HTTP errors preserve the error body', async () => {
   globalThis.fetch = async () => new Response('Server failed', {status:500});
   await assert.rejects(fetchApi('/test'), e => e instanceof ApiError && e.message === 'Server failed');

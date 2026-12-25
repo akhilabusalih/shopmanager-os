@@ -47,7 +47,7 @@ type SettingsData = {
   };
   productDefaults: {
     defaultGSTRate: number; defaultUnit: string;
-    lowStockThreshold: number; priceIncludesGST: boolean;
+    priceIncludesGST: boolean;
   };
   branding: {
     logoUrl: string; signatureUrl: string; stampUrl: string;
@@ -66,7 +66,7 @@ const DEFAULT: SettingsData = {
   gst: { gstin: "32AADCB2230M1Z2", pan: "AADCB2230M", state: "Kerala", stateCode: "32" },
   invoice: {
     prefix: "INV", startingNumber: 1,
-    terms: "1. Goods once sold will not be taken back or exchanged.\n2. Interest @18% p.a. will be charged if payment is delayed beyond due date.\n3. Subject to local jurisdiction only.",
+    terms: "Goods once sold will not be taken back or exchanged.",
     signatureText: "Authorized Signatory",
     bankName: "HDFC Bank", accountNumber: "12345678901234", ifsc: "HDFC0001234", upiId: "shop@upi",
   },
@@ -75,7 +75,7 @@ const DEFAULT: SettingsData = {
     defaultState: "Kerala", defaultStateCode: "32",
     requirePhone: true, requireGSTIN: false, requireAddress: false,
   },
-  productDefaults: { defaultGSTRate: 18, defaultUnit: "pcs", lowStockThreshold: 10, priceIncludesGST: false },
+  productDefaults: { defaultGSTRate: 18, defaultUnit: "pcs", priceIncludesGST: false },
   branding: { logoUrl: "", signatureUrl: "", stampUrl: "" },
   security: { username: "admin", requirePasswordOnStartup: false, autoLock: "never" },
 };
@@ -102,7 +102,7 @@ const NAV_GROUPS = [
     label: "Defaults",
     items: [
       { id: "customerDefaults", label: "Customer Defaults", icon: Users, desc: "Required fields" },
-      { id: "productDefaults", label: "Product Defaults", icon: Package, desc: "GST rate, unit, stock" },
+      { id: "productDefaults", label: "Product Defaults", icon: Package, desc: "GST rate and unit" },
     ],
   },
   {
@@ -768,7 +768,7 @@ export function Settings() {
               </Field>
             </CardBlock>
 
-            <CardBlock title="Unit & Stock">
+            <CardBlock title="Unit">
               <div className="space-y-4">
                 <Field label="Default Unit">
                   <select
@@ -780,15 +780,6 @@ export function Settings() {
                       <option key={u} value={u}>{u}</option>
                     ))}
                   </select>
-                </Field>
-                <Field label="Low Stock Alert Threshold" help="Shows alert when stock falls below this number">
-                  <input
-                    type="number"
-                    min={0}
-                    value={settings.productDefaults.lowStockThreshold}
-                    onChange={e => update("productDefaults", "lowStockThreshold", parseInt(e.target.value) || 0)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-                  />
                 </Field>
               </div>
             </CardBlock>

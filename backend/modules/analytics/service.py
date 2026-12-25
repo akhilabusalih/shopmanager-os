@@ -6,6 +6,7 @@ from datetime import date, timedelta
 import asyncio
 from typing import Any, Tuple
 
+from backend.config.settings import get_settings
 from backend.monitoring.instrumentation import observe
 from backend.modules.analytics.dto import (
     AnalyticsSummaryResponse,
@@ -28,10 +29,12 @@ class AnalyticsService:
         from backend.modules.settings.service import SettingsService
         configured, customer_count = await asyncio.gather(SettingsService(self.db).get_settings(), self.repository.count_customers())
         settings = configured.settings
-        threshold = settings['productDefaults']['lowStockThreshold']
-        today, all_time, low, recent = await asyncio.gather(
+        today, all_time, recent = await asyncio.gather(
             self.get_summary('today', customer_count), self.get_summary('all', customer_count),
-            self.repository.count_low_stock(threshold), self.repository.get_recent_invoices(8))
+            self.repository.get_recent_invoices(8))
+        low = 0
+        if get_settings().STOCK_TRACKING_ENABLED:
+            low = await self.repository.count_low_stock(settings['productDefaults']['lowStockThreshold'])
         shop = {key: settings['shop'][key] for key in ('businessName', 'ownerName')}
         return DashboardResponse(shop=shop, today=today, all_time=all_time, low_stock_count=low,
                                  recent_invoices=recent)

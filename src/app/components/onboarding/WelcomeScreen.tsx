@@ -142,20 +142,6 @@ export function WelcomeScreen({ onGetStarted, onSignIn }: WelcomeScreenProps) {
           >
             248 items
           </p>
-          <div className="flex gap-1">
-            <span
-              className="bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded"
-              style={{ fontSize: "0.65rem", fontWeight: 500 }}
-            >
-              In Stock
-            </span>
-            <span
-              className="bg-amber-50 text-amber-600 px-1.5 py-0.5 rounded"
-              style={{ fontSize: "0.65rem", fontWeight: 500 }}
-            >
-              Low: 3
-            </span>
-          </div>
         </div>
       </FloatingCard>
 

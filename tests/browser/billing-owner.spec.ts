@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
+import { enterCatalogItem } from './billing-cart-fixture';
+
 const acceptance = process.env.STARTUP_BASE_URL === 'http://127.0.0.1:5181';
 const password = 'Billing-Staging-2026!';
 test.use({ actionTimeout: 12000 });
@@ -32,17 +34,6 @@ async function openSale(page: Page) {
   await page.getByPlaceholder('Walk-in customer name').fill('Staging sale');
 }
 
-async function addProduct(page: Page, name: string, line: number, quantity: string) {
-  if (line > 1) await page.getByRole('button', { name: 'Add Row' }).click();
-  await page.getByPlaceholder('Product / Service description').last().focus();
-  const search = page.getByPlaceholder(/Search by name or HSN/);
-  await search.fill(name);
-  await search.press('Enter');
-  const input = page.getByRole('spinbutton', { name: `Quantity for line ${line}` });
-  await expect(input).toBeFocused();
-  await input.fill(quantity);
-}
-
 async function saveInvoice(page: Page) {
   const response = page.waitForResponse(reply => reply.url().endsWith('/api/v2/invoices') && reply.status() === 201);
   await page.getByRole('button', { name: 'Save Invoice', exact: true }).press('Enter');
@@ -51,17 +42,39 @@ async function saveInvoice(page: Page) {
   return invoice;
 }
 
+test('catalog-only checkout issues and cancels a sale for a zero-balance product', async ({ page }) => {
+  test.skip(!acceptance || process.env.CATALOG_ONLY_FIXTURE !== '1', 'Requires the isolated zero-balance catalog fixture');
+  await signIn(page, 'staging-owner');
+  await openSale(page);
+  await enterCatalogItem(page, 'Staging tea', '10');
+  await expect(page.getByText('₹1,180.00', { exact: true }).first()).toBeVisible();
+  const invoice = await saveInvoice(page);
+  const token = await page.evaluate(() => localStorage.getItem('shopmanager_token'));
+  const headers = { Authorization: `Bearer ${token}` };
+  const productUrl = `/api/products/${invoice.items[0].product_id}`;
+  expect((await (await page.request.get(productUrl, { headers })).json()).stock).toBe(0);
+  const cancellation = await page.request.post(`/api/invoices/${invoice.id}/cancel`, { headers });
+  expect(cancellation.ok()).toBe(true);
+  expect((await cancellation.json()).status).toBe('Cancelled');
+  expect((await (await page.request.get(productUrl, { headers })).json()).stock).toBe(0);
+});
+
 test('P07–P09 through ShopManager Settings and Billing', async ({ browser, page }) => {
   test.skip(!acceptance, 'Run against the isolated acceptance launcher on port 5181');
   test.setTimeout(150000);
   await page.route(/https:\/\/(fonts\.googleapis|fonts\.gstatic)\.com\/.*/, route => route.abort());
   await signIn(page, 'staging-owner');
   await openSale(page);
-  await addProduct(page, 'Staging tea', 1, '10');
+  await enterCatalogItem(page, 'Staging tea', '10');
   await page.getByRole('button', { name: /Invoice Details/ }).click();
   await page.getByLabel('Transport Mode', { exact: true }).fill('Road');
   await page.getByLabel('Vehicle Number', { exact: true }).fill('KL 01 AB 1234');
   await expect(page.getByText('₹1,180.00', { exact: true }).first()).toBeVisible();
+  const draftResponse = page.waitForResponse(response => response.url().includes('/templates/billing/preview'));
+  await page.getByRole('button', { name: 'Print Draft' }).click();
+  const draft = await (await draftResponse).json();
+  expect(draft.html).toContain('KL 01 AB 1234');
+  expect(draft.html).toContain('1180.00');
   const historical = await saveInvoice(page);
   const issuingToken = await page.evaluate(() => localStorage.getItem('shopmanager_token'));
   const print = await page.request.get(`/api/invoices/${historical.id}/html?template_type=a4`, {
@@ -93,7 +106,7 @@ test('P07–P09 through ShopManager Settings and Billing', async ({ browser, pag
   expect((await cashier.request.get('/api/v2/billing/pricing', { headers: cashierHeaders })).status()).toBe(403);
   expect((await cashier.request.get('/api/backup/export', { headers: cashierHeaders })).status()).toBe(403);
   await openSale(cashier);
-  await addProduct(cashier, 'Staging tea', 1, '10');
+  await enterCatalogItem(cashier, 'Staging tea', '10');
   const profile = cashier.getByLabel('Pricing profile');
   await expect(profile.locator('option:checked')).toHaveText('Local Offer');
   await expect(cashier.getByText('₹1,038.40', { exact: true }).first()).toBeVisible();
@@ -103,7 +116,7 @@ test('P07–P09 through ShopManager Settings and Billing', async ({ browser, pag
   await profile.selectOption({ label: 'Local Offer' });
   await expect(cashier.getByText(/Local Offer · ₹88/)).toBeVisible();
   await expect(cashier.getByText('₹1,038.40', { exact: true }).first()).toBeVisible();
-  await addProduct(cashier, 'Staging coffee', 2, '1');
+  await enterCatalogItem(cashier, 'Staging coffee', '1');
   await expect(cashier.getByText(/Catalog fallback · ₹50/)).toBeVisible();
   await expect(cashier.getByText('₹1,097.40', { exact: true }).first()).toBeVisible();
 
@@ -156,7 +169,7 @@ test('P07–P09 through ShopManager Settings and Billing', async ({ browser, pag
   await cashier.close();
 
   await openSale(page);
-  await addProduct(page, 'Staging tea', 1, '10');
+  await enterCatalogItem(page, 'Staging tea', '10');
   await page.getByLabel('Pricing profile').selectOption({ label: 'Local Offer' });
   await expect(page.getByText('₹934.56', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Thermal Receipt', exact: true }).click();
@@ -175,7 +188,7 @@ test('P07–P09 through ShopManager Settings and Billing', async ({ browser, pag
     expect(await print.text()).toContain('934.56');
   }
   const product = await page.request.get(`/api/products/${issued.items[0].product_id}`, { headers });
-  expect((await product.json()).stock).toBe(9980);
+  expect((await product.json()).stock).toBe(process.env.STOCK_TRACKING_ENABLED === 'true' ? 9980 : 10000);
   const older = await page.request.get(`/api/invoices/${historical.id}`, { headers });
   expect((await older.json()).total).toBe(1180);
   await page.goto('/products');
@@ -216,7 +229,7 @@ test('the restarted staging app retains the policy, invoices and Billing Health 
   await expect(page.getByRole('cell', { name: '1180.00', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: '934.56', exact: true })).toBeVisible();
   await openSale(page);
-  await addProduct(page, 'Staging tea', 1, '10');
+  await enterCatalogItem(page, 'Staging tea', '10');
   await page.getByLabel('Pricing profile').selectOption({ label: 'Local Offer' });
   await expect(page.getByText('₹934.56', { exact: true }).first()).toBeVisible();
   await page.goto('/monitor/');
@@ -241,7 +254,7 @@ test('an earlier approved revision is reactivated through a newly approved draft
   await expect(page.getByText('₹1038.40 payable')).toBeVisible();
   await activate(page);
   await openSale(page);
-  await addProduct(page, 'Staging tea', 1, '10');
+  await enterCatalogItem(page, 'Staging tea', '10');
   await page.getByLabel('Pricing profile').selectOption({ label: 'Local Offer' });
   await expect(page.getByText('₹1,038.40', { exact: true }).first()).toBeVisible();
   await page.goto('/history');
